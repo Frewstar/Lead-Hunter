@@ -32,6 +32,7 @@ RETRY_DELAYS = [2, 5, 10]  # seconds between retries
 async def discover_companies(
     queries: list[str],
     max_per_query: int = 10,
+    region: str = "uk-en",
 ) -> list[dict[str, str]]:
     """Search DuckDuckGo for companies matching the given queries.
 
@@ -46,7 +47,7 @@ async def discover_companies(
 
         logger.info(f"Searching: '{query}' ({i + 1}/{len(queries)})")
 
-        companies = await _search_with_retries(query, max_per_query)
+        companies = await _search_with_retries(query, max_per_query, region=region)
         for company in companies:
             company["search_query"] = query
         all_companies.extend(companies)
@@ -63,6 +64,7 @@ async def discover_companies(
 async def _search_with_retries(
     query: str,
     max_results: int,
+    region: str = "uk-en",
 ) -> list[dict[str, str]]:
     """Search DuckDuckGo with retry logic for flaky empty responses."""
     for attempt in range(MAX_RETRIES):
@@ -70,7 +72,7 @@ async def _search_with_retries(
             ddgs = DDGS()
             results = ddgs.text(
                 query,
-                region="uk-en",
+                region=region,
                 max_results=max_results + 5,
             )
 
@@ -125,9 +127,12 @@ def _filter_results(
         if not url or not title:
             continue
 
-        # Skip unwanted domains
+        # Skip unwanted domains (exact match or suffix match to avoid
+        # filtering legitimate domains like "indeedbrewing.com")
         domain = urlparse(url).netloc.lower().removeprefix("www.")
-        if any(skip in domain for skip in SKIP_DOMAINS):
+        if domain in SKIP_DOMAINS or any(
+            domain.endswith("." + skip) for skip in SKIP_DOMAINS
+        ):
             continue
 
         name = _clean_company_name(title)

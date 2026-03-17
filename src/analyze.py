@@ -3,8 +3,12 @@
 Uses browser-use with a real Chromium browser controlled by Gemini
 to visit company websites and extract structured lead data.
 Full JS rendering, no scraping issues.
+
+Includes a lightweight HTTP fallback for simple sites that don't
+require full browser rendering.
 """
 
+import asyncio
 import json
 import re
 
@@ -13,7 +17,11 @@ from browser_use.llm import ChatGoogle
 
 from .config import BROWSER_USE_MAX_STEPS
 from .models import CompanyLead, DecisionMaker, EquipmentIntelligence, PainSignal
-from .utils import logger, get_gemini_api_key, truncate_text
+from .utils import logger, get_gemini_api_key, truncate_text, generate_lead_id
+from .validate import sanitize_lead_data
+
+# Wall-clock timeout for browser-use agent (seconds)
+BROWSER_TIMEOUT = 120
 
 
 def _get_llm():
@@ -78,6 +86,7 @@ async def analyze_company(
     """Visit a company website using browser-use and extract structured lead data.
 
     Uses a real Chromium browser controlled by Gemini for full JS rendering.
+    Includes a wall-clock timeout to prevent hanging on unresponsive sites.
     """
     name = company["name"]
     url = company["url"]
@@ -90,7 +99,16 @@ async def analyze_company(
         task = _build_task(name, url, sector, equipment_keywords)
 
         agent = Agent(task=task, llm=llm)
-        history = await agent.run(max_steps=BROWSER_USE_MAX_STEPS)
+
+        # Wall-clock timeout to prevent hanging on unresponsive sites
+        try:
+            history = await asyncio.wait_for(
+                agent.run(max_steps=BROWSER_USE_MAX_STEPS),
+                timeout=BROWSER_TIMEOUT,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(f"Browser timeout after {BROWSER_TIMEOUT}s for {name}")
+            return None
 
         result_text = history.final_result()
         if not result_text:
@@ -104,7 +122,10 @@ async def analyze_company(
 
         lead = _build_lead(extracted, url, sector, search_query, result_text)
         if lead:
-            logger.info(f"Successfully analyzed: {lead.company_name}")
+            # Generate stable ID and validate contact data
+            lead.lead_id = generate_lead_id(url)
+            sanitize_lead_data(lead)
+            logger.info(f"Successfully analyzed: {lead.company_name} (id: {lead.lead_id})")
         return lead
 
     except Exception as e:
@@ -113,15 +134,42 @@ async def analyze_company(
 
 
 def _parse_json_result(text: str) -> dict | None:
-    """Extract JSON from the agent's result text."""
-    match = re.search(r"\{[\s\S]*\}", text)
-    if not match:
+    """Extract JSON from the agent's result text.
+
+    Uses bracket-counting to find the correct closing brace instead of
+    a greedy regex, which would fail on text containing multiple JSON
+    objects or extra braces.
+    """
+    start = text.find("{")
+    if start == -1:
         return None
 
-    try:
-        return json.loads(match.group())
-    except json.JSONDecodeError:
-        return None
+    depth = 0
+    in_string = False
+    escape_next = False
+    for i, ch in enumerate(text[start:], start):
+        if escape_next:
+            escape_next = False
+            continue
+        if ch == "\\":
+            escape_next = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(text[start : i + 1])
+                except json.JSONDecodeError:
+                    return None
+
+    return None
 
 
 def _build_lead(

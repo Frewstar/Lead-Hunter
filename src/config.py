@@ -127,6 +127,19 @@ SEARCH_CONFIGS = [
     },
 ]
 
+# Region codes for DuckDuckGo search
+REGION_CODES = {
+    "Scotland": "uk-en",
+    "UK": "uk-en",
+    "United Kingdom": "uk-en",
+    "US": "us-en",
+    "United States": "us-en",
+    "Germany": "de-de",
+    "France": "fr-fr",
+    "Australia": "au-en",
+    "Canada": "ca-en",
+}
+
 # Rate limiting configuration
 DELAY_BETWEEN_GOOGLE_SEARCHES = 15  # seconds
 DELAY_BETWEEN_SITE_VISITS = 5  # seconds

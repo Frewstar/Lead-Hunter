@@ -22,12 +22,13 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from .config import DELAY_BETWEEN_SITE_VISITS, MAX_LEADS_PER_RUN
-from .models import SearchRun
+from .config import DELAY_BETWEEN_SITE_VISITS, MAX_LEADS_PER_RUN, REGION_CODES
+from .export import export_csv, export_call_sheet
+from .models import SearchRun, SkippedCompany
 from .search import discover_companies
 from .analyze import analyze_company
 from .score import score_lead
-from .utils import logger, rate_limit, save_results
+from .utils import logger, rate_limit, save_results, deduplicate_leads_across_runs
 
 
 class LeadGenerator:
@@ -61,12 +62,16 @@ class LeadGenerator:
         self,
         max_leads: int = MAX_LEADS_PER_RUN,
         output_dir: str = "output",
+        min_score: int = 1,
+        dedup: bool = True,
     ) -> SearchRun:
         """Run the full lead generation pipeline with this generator's config.
 
         Args:
             max_leads: Maximum number of leads to generate.
             output_dir: Directory for JSON output.
+            min_score: Minimum score to include in exports (1-5).
+            dedup: If True, skip companies already in previous runs.
 
         Returns:
             SearchRun with all discovered, analyzed, and scored leads.
@@ -77,16 +82,22 @@ class LeadGenerator:
             started_at=datetime.now().isoformat(),
         )
 
+        # Map region name to DuckDuckGo region code
+        region_code = REGION_CODES.get(self.region, "uk-en")
+
         logger.info(f"{'=' * 60}")
         logger.info(f"LEAD GENERATOR — {self.name}")
         if self.description:
             logger.info(f"  {self.description}")
+        logger.info(f"Region: {self.region} ({region_code})")
         logger.info(f"Queries: {len(self.queries)} | Max leads: {max_leads}")
         logger.info(f"{'=' * 60}")
 
         # Stage 1: Discovery
         logger.info("\n--- STAGE 1: DISCOVERY ---")
-        companies = await discover_companies(self.queries, max_per_query=10)
+        companies = await discover_companies(
+            self.queries, max_per_query=10, region=region_code
+        )
         run.total_companies_found = len(companies)
 
         if not companies:
@@ -113,15 +124,28 @@ class LeadGenerator:
             )
             if lead:
                 leads.append(lead)
+            else:
+                run.skipped.append(SkippedCompany(
+                    name=company["name"],
+                    url=company["url"],
+                    reason="Analysis failed or returned no data",
+                ))
 
         run.total_companies_analyzed = len(leads)
         logger.info(f"\nAnalyzed {len(leads)} of {len(companies)} companies successfully")
+
+        if run.skipped:
+            logger.info(f"Skipped {len(run.skipped)} companies (see output for details)")
 
         if not leads:
             logger.warning("No leads generated from analysis.")
             run.completed_at = datetime.now().isoformat()
             save_results(run, output_dir)
             return run
+
+        # Cross-run deduplication
+        if dedup:
+            leads = deduplicate_leads_across_runs(leads, output_dir)
 
         # Stage 3: Scoring
         logger.info("\n--- STAGE 3: SCORING ---")
@@ -133,7 +157,11 @@ class LeadGenerator:
         run.leads = leads
         run.completed_at = datetime.now().isoformat()
 
+        # Save results in multiple formats
         save_results(run, output_dir)
+        export_csv(run, output_dir)
+        export_call_sheet(run, output_dir, min_score=min_score)
+
         _print_summary(run)
 
         return run

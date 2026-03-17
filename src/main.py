@@ -38,18 +38,20 @@ from .config import (
     get_sector_config,
     get_all_sectors,
 )
+from .export import export_csv, export_call_sheet, generate_email_draft
 from .generator import LeadGenerator, create_generator_interactive, list_saved_generators
 from .models import SearchRun
 from .search import discover_companies
 from .analyze import analyze_company
 from .score import score_lead
-from .utils import logger, rate_limit, save_results
+from .utils import logger, rate_limit, save_results, load_results
 
 
 async def run_pipeline(
     sector: str,
     max_leads: int = MAX_LEADS_PER_RUN,
     output_dir: str = "output",
+    min_score: int = 1,
 ) -> SearchRun:
     """Run the full lead generation pipeline for a sector.
 
@@ -57,6 +59,7 @@ async def run_pipeline(
         sector: Industry sector name (must match config)
         max_leads: Maximum leads to generate
         output_dir: Directory for JSON output
+        min_score: Minimum score for call sheet export
 
     Returns:
         SearchRun with all leads
@@ -73,7 +76,7 @@ async def run_pipeline(
         queries=config["queries"],
         equipment_keywords=config["equipment_keywords"],
     )
-    return await gen.run(max_leads=max_leads, output_dir=output_dir)
+    return await gen.run(max_leads=max_leads, output_dir=output_dir, min_score=min_score)
 
 
 def _cmd_create(args) -> None:
@@ -122,7 +125,43 @@ def _cmd_run_generator(args) -> None:
 
     gen = LeadGenerator.load(filepath)
     print(f"Loaded generator: {gen}")
-    asyncio.run(gen.run(max_leads=args.max_leads, output_dir=args.output))
+    asyncio.run(gen.run(
+        max_leads=args.max_leads,
+        output_dir=args.output,
+        min_score=args.min_score,
+    ))
+
+
+def _cmd_export_emails(args) -> None:
+    """Handle the 'export-emails' subcommand — generate email drafts from results."""
+    filepath = args.results_file
+    if not Path(filepath).exists():
+        print(f"Error: Results file not found: {filepath}")
+        return
+
+    run = load_results(filepath)
+    min_score = args.min_score
+
+    qualified = [l for l in run.leads if l.score.overall_score >= min_score]
+    if not qualified:
+        print(f"No leads with score >= {min_score} found.")
+        return
+
+    output_path = Path(args.output)
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    safe_config = run.search_config.replace(" ", "_").replace("&", "and").lower()
+    email_file = output_path / f"emails_{safe_config}_{run.run_id}.txt"
+
+    with open(email_file, "w", encoding="utf-8") as f:
+        for i, lead in enumerate(qualified, 1):
+            f.write(f"{'=' * 70}\n")
+            f.write(f"EMAIL #{i} — {lead.company_name} (Score: {lead.score.overall_score}/5)\n")
+            f.write(f"{'=' * 70}\n\n")
+            f.write(generate_email_draft(lead))
+            f.write("\n\n")
+
+    print(f"Generated {len(qualified)} email drafts -> {email_file}")
 
 
 def _cmd_list_generators(args) -> None:
@@ -221,7 +260,27 @@ Examples:
         help=f"Maximum leads (default: {MAX_LEADS_PER_RUN})"
     )
     run_gen_parser.add_argument(
+        "--min-score", type=int, default=1, choices=[1, 2, 3, 4, 5],
+        help="Minimum score for call sheet export (default: 1)"
+    )
+    run_gen_parser.add_argument(
         "--output", type=str, default="output", help="Output directory for results"
+    )
+
+    # --- 'export-emails' subcommand ---
+    email_parser = subparsers.add_parser(
+        "export-emails",
+        help="Generate cold email drafts from a previous run's results",
+    )
+    email_parser.add_argument(
+        "results_file", type=str, help="Path to a leads JSON results file"
+    )
+    email_parser.add_argument(
+        "--min-score", type=int, default=3, choices=[1, 2, 3, 4, 5],
+        help="Minimum score to generate emails for (default: 3)"
+    )
+    email_parser.add_argument(
+        "--output", type=str, default="output", help="Output directory"
     )
 
     # --- 'list-generators' subcommand ---
@@ -258,6 +317,13 @@ Examples:
         help="Output directory (default: output/)",
     )
     parser.add_argument(
+        "--min-score",
+        type=int,
+        default=1,
+        choices=[1, 2, 3, 4, 5],
+        help="Minimum score for call sheet export (default: 1)",
+    )
+    parser.add_argument(
         "--list-sectors",
         action="store_true",
         help="List available built-in sectors and exit",
@@ -274,6 +340,9 @@ Examples:
         return
     elif args.command == "list-generators":
         _cmd_list_generators(args)
+        return
+    elif args.command == "export-emails":
+        _cmd_export_emails(args)
         return
 
     # Handle original flag-based interface
@@ -299,6 +368,7 @@ Examples:
                     sector=sector,
                     max_leads=args.max_leads,
                     output_dir=args.output,
+                    min_score=args.min_score,
                 )
             )
         except Exception as e:
