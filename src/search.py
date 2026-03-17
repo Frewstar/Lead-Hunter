@@ -1,6 +1,6 @@
 """Stage 1: Company discovery via DuckDuckGo search.
 
-Uses the duckduckgo-search library which provides a clean API
+Uses the ddgs library which provides a clean API
 for search results. Free, no API key needed, no scraping issues.
 
 Includes retry logic because DuckDuckGo can be flaky —
@@ -10,7 +10,7 @@ the same query sometimes returns results and sometimes returns zero.
 import asyncio
 from urllib.parse import urlparse
 
-from duckduckgo_search import DDGS
+from ddgs import DDGS
 
 from .config import DELAY_BETWEEN_GOOGLE_SEARCHES
 from .utils import logger, rate_limit, deduplicate_urls

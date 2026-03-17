@@ -6,7 +6,7 @@ requires-python = ">=3.11"
 dependencies = [
     "browser-use>=0.1.0",
     "langchain-google-genai>=1.0.0",
-    "duckduckgo-search>=7.0.0",
+    "ddgs>=7.0.0",
     "google-genai>=1.0.0",
     "pydantic>=2.0.0",
     "python-dotenv>=1.0.0",
