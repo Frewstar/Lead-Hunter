@@ -6,10 +6,21 @@ Runs the 3-stage lead generation pipeline:
 3. Scoring: Gemini scores and generates call prep
 
 Usage:
+    # Run a built-in sector
     uv run python -m src.main --sector "Whisky & Distillery"
     uv run python -m src.main --sector "Food & Beverage" --max-leads 10
     uv run python -m src.main --all
     uv run python -m src.main --list-sectors
+
+    # Create a custom lead generator
+    uv run python -m src.main create
+    uv run python -m src.main create --name "Renewables" --queries "wind farm Scotland" "solar farm Scotland"
+
+    # Run a saved generator
+    uv run python -m src.main run-generator output/generators/renewables.json
+
+    # List saved generators
+    uv run python -m src.main list-generators
 """
 
 import argparse
@@ -27,17 +38,20 @@ from .config import (
     get_sector_config,
     get_all_sectors,
 )
+from .export import export_csv, export_call_sheet, generate_email_draft
+from .generator import LeadGenerator, create_generator_interactive, list_saved_generators
 from .models import SearchRun
 from .search import discover_companies
 from .analyze import analyze_company
 from .score import score_lead
-from .utils import logger, rate_limit, save_results
+from .utils import logger, rate_limit, save_results, load_results
 
 
 async def run_pipeline(
     sector: str,
     max_leads: int = MAX_LEADS_PER_RUN,
     output_dir: str = "output",
+    min_score: int = 1,
 ) -> SearchRun:
     """Run the full lead generation pipeline for a sector.
 
@@ -45,6 +59,7 @@ async def run_pipeline(
         sector: Industry sector name (must match config)
         max_leads: Maximum leads to generate
         output_dir: Directory for JSON output
+        min_score: Minimum score for call sheet export
 
     Returns:
         SearchRun with all leads
@@ -56,113 +71,120 @@ async def run_pipeline(
             f"Available: {', '.join(get_all_sectors())}"
         )
 
-    run = SearchRun(
-        run_id=str(uuid.uuid4())[:8],
-        search_config=sector,
-        started_at=datetime.now().isoformat(),
+    gen = LeadGenerator(
+        name=sector,
+        queries=config["queries"],
+        equipment_keywords=config["equipment_keywords"],
     )
+    return await gen.run(max_leads=max_leads, output_dir=output_dir, min_score=min_score)
 
-    logger.info(f"{'=' * 60}")
-    logger.info(f"AILSA LEAD HUNTER - {sector}")
-    logger.info(f"Max leads: {max_leads}")
-    logger.info(f"{'=' * 60}")
 
-    # Stage 1: Discovery
-    logger.info(f"\n--- STAGE 1: DISCOVERY ---")
-    queries = config["queries"]
-    companies = await discover_companies(queries, max_per_query=10)
-    run.total_companies_found = len(companies)
+def _cmd_create(args) -> None:
+    """Handle the 'create' subcommand."""
+    if args.name and args.queries:
+        # Non-interactive creation
+        keywords = []
+        if args.keywords:
+            keywords = [kw.strip() for kw in args.keywords.split(",") if kw.strip()]
 
-    if not companies:
-        logger.warning("No companies found. Try different search queries.")
-        run.completed_at = datetime.now().isoformat()
-        save_results(run, output_dir)
-        return run
-
-    # Cap to max_leads
-    companies = companies[:max_leads]
-    logger.info(f"Proceeding to analyze {len(companies)} companies")
-
-    # Stage 2: Analysis
-    logger.info(f"\n--- STAGE 2: ANALYSIS ---")
-    leads = []
-    for i, company in enumerate(companies):
-        if i > 0:
-            await rate_limit(DELAY_BETWEEN_SITE_VISITS, "between site visits")
-
-        logger.info(f"\n[{i + 1}/{len(companies)}] {company['name']}")
-        lead = await analyze_company(
-            company,
-            sector=sector,
-            equipment_keywords=config["equipment_keywords"],
+        gen = LeadGenerator(
+            name=args.name,
+            queries=args.queries,
+            equipment_keywords=keywords,
+            description=args.description or "",
+            region=args.region or "Scotland",
         )
-        if lead:
-            leads.append(lead)
 
-    run.total_companies_analyzed = len(leads)
-    logger.info(f"\nAnalyzed {len(leads)} of {len(companies)} companies successfully")
+        # Save the generator config
+        safe_name = args.name.replace(" ", "_").replace("&", "and").lower()
+        save_dir = args.save_dir or "output/generators"
+        save_path = f"{save_dir}/{safe_name}.json"
+        gen.save(save_path)
 
-    if not leads:
-        logger.warning("No leads generated from analysis.")
-        run.completed_at = datetime.now().isoformat()
-        save_results(run, output_dir)
-        return run
+        print(f"\nCreated lead generator: {gen}")
+        print(f"Saved to: {save_path}")
 
-    # Stage 3: Scoring
-    logger.info(f"\n--- STAGE 3: SCORING ---")
-    for i, lead in enumerate(leads):
-        logger.info(f"Scoring [{i + 1}/{len(leads)}]: {lead.company_name}")
-        lead = await score_lead(lead)
+        if args.run:
+            print("\nRunning generator...")
+            asyncio.run(gen.run(max_leads=args.max_leads, output_dir=args.output))
+    else:
+        # Interactive creation
+        gen = create_generator_interactive()
 
-    # Sort by overall score descending
-    leads.sort(key=lambda l: l.score.overall_score, reverse=True)
-
-    run.leads = leads
-    run.completed_at = datetime.now().isoformat()
-
-    # Save results
-    filepath = save_results(run, output_dir)
-
-    # Print summary
-    _print_summary(run)
-
-    return run
+        if args.run:
+            print("\nRunning generator...")
+            asyncio.run(gen.run(max_leads=args.max_leads, output_dir=args.output))
 
 
-def _print_summary(run: SearchRun) -> None:
-    """Print a summary of the search run."""
-    logger.info(f"\n{'=' * 60}")
-    logger.info(f"RESULTS SUMMARY - {run.search_config}")
-    logger.info(f"{'=' * 60}")
-    logger.info(f"Companies found: {run.total_companies_found}")
-    logger.info(f"Companies analyzed: {run.total_companies_analyzed}")
-    logger.info(f"Total leads: {len(run.leads)}")
+def _cmd_run_generator(args) -> None:
+    """Handle the 'run-generator' subcommand."""
+    filepath = args.config_file
+    if not Path(filepath).exists():
+        print(f"Error: Config file not found: {filepath}")
+        return
 
-    # Score distribution
-    score_counts = {5: 0, 4: 0, 3: 0, 2: 0, 1: 0}
-    for lead in run.leads:
-        score_counts[lead.score.overall_score] += 1
+    gen = LeadGenerator.load(filepath)
+    print(f"Loaded generator: {gen}")
+    asyncio.run(gen.run(
+        max_leads=args.max_leads,
+        output_dir=args.output,
+        min_score=args.min_score,
+    ))
 
-    logger.info(f"\nScore distribution:")
-    for score in [5, 4, 3, 2, 1]:
-        stars = "*" * score
-        count = score_counts[score]
-        if count > 0:
-            logger.info(f"  {stars:<5} ({score}/5): {count} leads")
 
-    # Top leads
-    hot_leads = [l for l in run.leads if l.score.overall_score >= 4]
-    if hot_leads:
-        logger.info(f"\nHOT LEADS (score 4+):")
-        for lead in hot_leads:
-            contact = ""
-            if lead.decision_makers:
-                dm = lead.decision_makers[0]
-                contact = f" | Contact: {dm.name} ({dm.job_title})"
-            logger.info(
-                f"  [{lead.score.overall_score}/5] {lead.company_name} "
-                f"- {lead.location or 'Scotland'}{contact}"
-            )
+def _cmd_export_emails(args) -> None:
+    """Handle the 'export-emails' subcommand — generate email drafts from results."""
+    filepath = args.results_file
+    if not Path(filepath).exists():
+        print(f"Error: Results file not found: {filepath}")
+        return
+
+    run = load_results(filepath)
+    min_score = args.min_score
+
+    qualified = [l for l in run.leads if l.score.overall_score >= min_score]
+    if not qualified:
+        print(f"No leads with score >= {min_score} found.")
+        return
+
+    output_path = Path(args.output)
+    output_path.mkdir(parents=True, exist_ok=True)
+
+    safe_config = run.search_config.replace(" ", "_").replace("&", "and").lower()
+    email_file = output_path / f"emails_{safe_config}_{run.run_id}.txt"
+
+    with open(email_file, "w", encoding="utf-8") as f:
+        for i, lead in enumerate(qualified, 1):
+            f.write(f"{'=' * 70}\n")
+            f.write(f"EMAIL #{i} — {lead.company_name} (Score: {lead.score.overall_score}/5)\n")
+            f.write(f"{'=' * 70}\n\n")
+            f.write(generate_email_draft(lead))
+            f.write("\n\n")
+
+    print(f"Generated {len(qualified)} email drafts -> {email_file}")
+
+
+def _cmd_list_generators(args) -> None:
+    """Handle the 'list-generators' subcommand."""
+    gen_dir = args.directory or "output/generators"
+    generators = list_saved_generators(gen_dir)
+
+    if not generators:
+        print(f"No saved generators found in {gen_dir}/")
+        print("Create one with: uv run python -m src.main create")
+        return
+
+    print(f"\nSaved generators ({gen_dir}/):")
+    print("-" * 50)
+    for g in generators:
+        queries_count = len(g.get("queries", []))
+        keywords_count = len(g.get("equipment_keywords", []))
+        desc = g.get("description", "")
+        desc_str = f" — {desc}" if desc else ""
+        print(f"  {g['name']}{desc_str}")
+        print(f"    Queries: {queries_count} | Keywords: {keywords_count}")
+        print(f"    File: {g['_filepath']}")
+        print()
 
 
 def main():
@@ -176,12 +198,102 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
+  # Built-in sectors
   uv run python -m src.main --sector "Whisky & Distillery"
-  uv run python -m src.main --sector "Food & Beverage" --max-leads 10
   uv run python -m src.main --all
-  uv run python -m src.main --list-sectors
+
+  # Custom lead generators
+  uv run python -m src.main create
+  uv run python -m src.main create --name "Renewables" --queries "wind farm Scotland" --keywords "turbine,inverter" --run
+  uv run python -m src.main run-generator output/generators/renewables.json
+  uv run python -m src.main list-generators
         """,
     )
+
+    subparsers = parser.add_subparsers(dest="command", help="Commands")
+
+    # --- 'create' subcommand ---
+    create_parser = subparsers.add_parser(
+        "create",
+        help="Create a new custom lead generator",
+    )
+    create_parser.add_argument(
+        "--name", type=str, help="Generator name (required for non-interactive mode)"
+    )
+    create_parser.add_argument(
+        "--queries", nargs="+", help="Search queries (required for non-interactive mode)"
+    )
+    create_parser.add_argument(
+        "--keywords", type=str, help="Comma-separated equipment keywords"
+    )
+    create_parser.add_argument(
+        "--description", type=str, help="Description of the generator"
+    )
+    create_parser.add_argument(
+        "--region", type=str, default="Scotland", help="Target region (default: Scotland)"
+    )
+    create_parser.add_argument(
+        "--save-dir", type=str, default="output/generators",
+        help="Directory to save the generator config (default: output/generators/)"
+    )
+    create_parser.add_argument(
+        "--run", action="store_true", help="Run the generator immediately after creating it"
+    )
+    create_parser.add_argument(
+        "--max-leads", type=int, default=MAX_LEADS_PER_RUN,
+        help=f"Maximum leads (default: {MAX_LEADS_PER_RUN})"
+    )
+    create_parser.add_argument(
+        "--output", type=str, default="output", help="Output directory for results"
+    )
+
+    # --- 'run-generator' subcommand ---
+    run_gen_parser = subparsers.add_parser(
+        "run-generator",
+        help="Run a saved lead generator config",
+    )
+    run_gen_parser.add_argument(
+        "config_file", type=str, help="Path to the generator JSON config file"
+    )
+    run_gen_parser.add_argument(
+        "--max-leads", type=int, default=MAX_LEADS_PER_RUN,
+        help=f"Maximum leads (default: {MAX_LEADS_PER_RUN})"
+    )
+    run_gen_parser.add_argument(
+        "--min-score", type=int, default=1, choices=[1, 2, 3, 4, 5],
+        help="Minimum score for call sheet export (default: 1)"
+    )
+    run_gen_parser.add_argument(
+        "--output", type=str, default="output", help="Output directory for results"
+    )
+
+    # --- 'export-emails' subcommand ---
+    email_parser = subparsers.add_parser(
+        "export-emails",
+        help="Generate cold email drafts from a previous run's results",
+    )
+    email_parser.add_argument(
+        "results_file", type=str, help="Path to a leads JSON results file"
+    )
+    email_parser.add_argument(
+        "--min-score", type=int, default=3, choices=[1, 2, 3, 4, 5],
+        help="Minimum score to generate emails for (default: 3)"
+    )
+    email_parser.add_argument(
+        "--output", type=str, default="output", help="Output directory"
+    )
+
+    # --- 'list-generators' subcommand ---
+    list_gen_parser = subparsers.add_parser(
+        "list-generators",
+        help="List saved lead generator configs",
+    )
+    list_gen_parser.add_argument(
+        "--directory", type=str, default="output/generators",
+        help="Directory to scan (default: output/generators/)"
+    )
+
+    # --- Original flags (backwards compatible) ---
     parser.add_argument(
         "--sector",
         type=str,
@@ -190,7 +302,7 @@ Examples:
     parser.add_argument(
         "--all",
         action="store_true",
-        help="Run all sectors",
+        help="Run all built-in sectors",
     )
     parser.add_argument(
         "--max-leads",
@@ -205,15 +317,37 @@ Examples:
         help="Output directory (default: output/)",
     )
     parser.add_argument(
+        "--min-score",
+        type=int,
+        default=1,
+        choices=[1, 2, 3, 4, 5],
+        help="Minimum score for call sheet export (default: 1)",
+    )
+    parser.add_argument(
         "--list-sectors",
         action="store_true",
-        help="List available sectors and exit",
+        help="List available built-in sectors and exit",
     )
 
     args = parser.parse_args()
 
+    # Handle subcommands
+    if args.command == "create":
+        _cmd_create(args)
+        return
+    elif args.command == "run-generator":
+        _cmd_run_generator(args)
+        return
+    elif args.command == "list-generators":
+        _cmd_list_generators(args)
+        return
+    elif args.command == "export-emails":
+        _cmd_export_emails(args)
+        return
+
+    # Handle original flag-based interface
     if args.list_sectors:
-        print("Available sectors:")
+        print("Available built-in sectors:")
         for sector in get_all_sectors():
             config = get_sector_config(sector)
             print(f"  - {sector} ({len(config['queries'])} search queries)")
@@ -225,7 +359,6 @@ Examples:
         sectors = [args.sector]
     else:
         parser.print_help()
-        print("\nError: specify --sector or --all")
         return
 
     for sector in sectors:
@@ -235,6 +368,7 @@ Examples:
                     sector=sector,
                     max_leads=args.max_leads,
                     output_dir=args.output,
+                    min_score=args.min_score,
                 )
             )
         except Exception as e:

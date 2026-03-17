@@ -1,0 +1,16 @@
+{
+  "name": "Renewable Energy",
+  "queries": [
+    "wind farm Scotland",
+    "solar farm Scotland"
+  ],
+  "equipment_keywords": [
+    "turbine",
+    "inverter",
+    "transformer",
+    "generator"
+  ],
+  "description": "Wind and solar energy companies in Scotland",
+  "region": "Scotland",
+  "created_at": "2026-03-17T11:43:47.300648"
+}

@@ -1,0 +1,108 @@
+name: Run Lead Hunter
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Run mode"
+        required: true
+        type: choice
+        options:
+          - "sector"
+          - "all-sectors"
+          - "custom-generator"
+        default: "sector"
+      sector:
+        description: "Sector (for 'sector' mode)"
+        required: false
+        type: choice
+        options:
+          - "Whisky & Distillery"
+          - "Food & Beverage"
+          - "Oil & Gas"
+          - "Pharmaceutical"
+          - "Paper & Pulp"
+          - "Power Generation"
+          - "Water Treatment"
+          - "Chemical Processing"
+          - "Manufacturing"
+          - "Timber & Sawmills"
+        default: "Whisky & Distillery"
+      max_leads:
+        description: "Maximum leads to generate"
+        required: false
+        type: number
+        default: 10
+      min_score:
+        description: "Minimum score for call sheet (1-5)"
+        required: false
+        type: choice
+        options: ["1", "2", "3", "4", "5"]
+        default: "3"
+      generator_file:
+        description: "Generator config path (for 'custom-generator' mode)"
+        required: false
+        type: string
+        default: ""
+
+jobs:
+  generate-leads:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: claude/create-lead-generator-gUCZq
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Create .env file
+        run: |
+          echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" > .env
+          echo "BROWSER_USE_API_KEY=${{ secrets.BROWSER_USE_API_KEY }}" >> .env
+
+      - name: Run Lead Hunter (sector)
+        if: inputs.mode == 'sector'
+        run: |
+          uv run python -m src.main \
+            --sector "${{ inputs.sector }}" \
+            --max-leads ${{ inputs.max_leads }} \
+            --min-score ${{ inputs.min_score }}
+
+      - name: Run Lead Hunter (all sectors)
+        if: inputs.mode == 'all-sectors'
+        run: |
+          uv run python -m src.main \
+            --all \
+            --max-leads ${{ inputs.max_leads }} \
+            --min-score ${{ inputs.min_score }}
+
+      - name: Run Lead Hunter (custom generator)
+        if: inputs.mode == 'custom-generator'
+        run: |
+          uv run python -m src.main run-generator \
+            "${{ inputs.generator_file }}" \
+            --max-leads ${{ inputs.max_leads }} \
+            --min-score ${{ inputs.min_score }}
+
+      - name: Upload results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lead-results-${{ github.run_number }}
+          path: |
+            output/*.json
+            output/*.csv
+            output/*.txt
+          retention-days: 90

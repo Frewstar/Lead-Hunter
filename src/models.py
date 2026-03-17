@@ -1,5 +1,6 @@
 """Pydantic data models for Ailsa Lead Hunter."""
 
+import hashlib
 from pydantic import BaseModel, Field
 from typing import Optional
 from enum import Enum
@@ -50,6 +51,17 @@ class EquipmentIntelligence(BaseModel):
     )
 
 
+class PainSignalType(str, Enum):
+    BREAKDOWN_MENTION = "breakdown_mention"
+    OLD_EQUIPMENT = "old_equipment"
+    NO_PREDICTIVE_MAINTENANCE = "no_predictive_maintenance"
+    RECRUITING_MAINTENANCE = "recruiting_maintenance"
+    PRODUCTION_ISSUES = "production_issues"
+    COMPLIANCE_PRESSURE = "compliance_pressure"
+    ENERGY_WASTE = "energy_waste"
+    RELIABILITY_CONCERN = "reliability_concern"
+
+
 class PainSignal(BaseModel):
     signal_type: str = Field(
         description=(
@@ -77,6 +89,10 @@ class LeadScore(BaseModel):
 
 
 class CompanyLead(BaseModel):
+    lead_id: str = Field(
+        default="",
+        description="Unique ID derived from domain name for cross-run deduplication",
+    )
     company_name: str
     website_url: str
     industry_sector: str
@@ -118,6 +134,12 @@ class CompanyLead(BaseModel):
     )
 
 
+class SkippedCompany(BaseModel):
+    name: str
+    url: str
+    reason: str = Field(description="Why this company was skipped or failed")
+
+
 class SearchRun(BaseModel):
     run_id: str
     search_config: str
@@ -126,3 +148,7 @@ class SearchRun(BaseModel):
     total_companies_found: int = 0
     total_companies_analyzed: int = 0
     leads: list[CompanyLead] = Field(default_factory=list)
+    skipped: list[SkippedCompany] = Field(
+        default_factory=list,
+        description="Companies that were skipped or failed during analysis",
+    )

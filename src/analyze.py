@@ -1,30 +1,63 @@
-"""Stage 2: Website analysis via browser-use + Gemini.
+"""Stage 2: Website analysis via browser-use Cloud + Gemini.
 
-Uses browser-use with a real Chromium browser controlled by Gemini
-to visit company websites and extract structured lead data.
-Full JS rendering, no scraping issues.
+Uses browser-use with Cloud browsers (no local Chromium needed).
+Falls back to lightweight HTTP scraping + Gemini if browser-use
+Cloud is not configured.
+
+Cloud setup: set BROWSER_USE_API_KEY in your .env file.
+Get a key at https://cloud.browser-use.com/
 """
 
+import asyncio
 import json
+import os
 import re
+from urllib.parse import urljoin, urlparse
 
-from browser_use import Agent
-from browser_use.llm import ChatGoogle
+import httpx
+from bs4 import BeautifulSoup
+from google import genai
 
 from .config import BROWSER_USE_MAX_STEPS
 from .models import CompanyLead, DecisionMaker, EquipmentIntelligence, PainSignal
-from .utils import logger, get_gemini_api_key, truncate_text
+from .utils import logger, get_gemini_api_key, truncate_text, generate_lead_id
+from .validate import sanitize_lead_data
+
+# Timeouts
+BROWSER_TIMEOUT = 120  # seconds for browser-use cloud
+HTTP_TIMEOUT = 20      # seconds for HTTP fallback
+
+# Max text length to send to Gemini (chars)
+MAX_TEXT_FOR_LLM = 8000
+
+# HTTP user agent
+_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+)
+
+# Module-level Gemini client
+_gemini_client: genai.Client | None = None
 
 
-def _get_llm():
-    """Get the Gemini LLM for browser-use."""
-    return ChatGoogle(
-        model="gemini-2.0-flash",
-        api_key=get_gemini_api_key(),
-    )
+def _get_gemini_client() -> genai.Client:
+    """Get or create the shared Gemini client."""
+    global _gemini_client
+    if _gemini_client is None:
+        _gemini_client = genai.Client(api_key=get_gemini_api_key())
+    return _gemini_client
 
 
-def _build_task(
+def _has_browser_use_cloud() -> bool:
+    """Check if browser-use Cloud is configured."""
+    return bool(os.environ.get("BROWSER_USE_API_KEY"))
+
+
+# ---------------------------------------------------------------------------
+# Browser-use Cloud analysis (primary method)
+# ---------------------------------------------------------------------------
+
+def _build_browser_task(
     company_name: str,
     url: str,
     sector: str,
@@ -42,7 +75,7 @@ STEPS:
 
 EXTRACT THIS INFORMATION (only what you actually see on the site):
 - Full company name
-- Location (city/town in Scotland)
+- Location (city/town)
 - Phone number and email address
 - Key people: names and job titles (especially maintenance, engineering, operations, or plant managers)
 - Equipment mentioned: specifically look for {keywords}
@@ -53,7 +86,7 @@ IMPORTANT: Only report information you actually see. Never make up contact detai
 When done, output ONLY this JSON (no other text):
 {{
   "company_name": "Full Company Name",
-  "location": "City, Scotland",
+  "location": "City, Country",
   "phone": "phone or null",
   "email": "email or null",
   "company_description": "One paragraph summary",
@@ -67,17 +100,226 @@ When done, output ONLY this JSON (no other text):
 
 Pain signal types: breakdown_mention, old_equipment, no_predictive_maintenance, recruiting_maintenance, production_issues, compliance_pressure, energy_waste, reliability_concern
 
-This is a {sector} company in Scotland."""
+This is a {sector} company."""
 
+
+async def _analyze_with_browser_use(
+    name: str,
+    url: str,
+    sector: str,
+    equipment_keywords: list[str],
+    search_query: str,
+) -> CompanyLead | None:
+    """Analyze using browser-use Cloud (remote browser, no local Chromium)."""
+    from browser_use import Agent, Browser
+    from browser_use.llm import ChatGoogle
+
+    llm = ChatGoogle(
+        model="gemini-2.0-flash",
+        api_key=get_gemini_api_key(),
+    )
+
+    browser = Browser(
+        use_cloud=True,
+        cloud_proxy_country_code="uk",
+        cloud_timeout=3,  # minutes
+    )
+
+    task = _build_browser_task(name, url, sector, equipment_keywords)
+    agent = Agent(task=task, llm=llm, browser=browser)
+
+    try:
+        history = await asyncio.wait_for(
+            agent.run(max_steps=BROWSER_USE_MAX_STEPS),
+            timeout=BROWSER_TIMEOUT,
+        )
+    except asyncio.TimeoutError:
+        logger.warning(f"Browser timeout after {BROWSER_TIMEOUT}s for {name}")
+        return None
+
+    result_text = history.final_result()
+    if not result_text:
+        logger.warning(f"No result from browser-use for {name}")
+        return None
+
+    extracted = _parse_json_result(result_text)
+    if not extracted:
+        logger.warning(f"Could not parse browser-use result for {name}")
+        return None
+
+    return _build_lead(extracted, url, sector, search_query, result_text)
+
+
+# ---------------------------------------------------------------------------
+# HTTP + Gemini fallback (no browser needed)
+# ---------------------------------------------------------------------------
+
+async def _fetch_page(url: str, client: httpx.AsyncClient) -> str | None:
+    """Fetch a page and return its HTML."""
+    try:
+        resp = await client.get(url, follow_redirects=True, timeout=HTTP_TIMEOUT)
+        if resp.status_code == 200 and "text/html" in resp.headers.get("content-type", ""):
+            return resp.text
+    except Exception as e:
+        logger.debug(f"  Could not fetch {url}: {e}")
+    return None
+
+
+def _extract_text(html: str) -> str:
+    """Extract readable text from HTML."""
+    soup = BeautifulSoup(html, "html.parser")
+    for tag in soup(["script", "style", "noscript", "svg", "iframe"]):
+        tag.decompose()
+    text = soup.get_text(separator="\n", strip=True)
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    return "\n".join(lines)
+
+
+def _find_subpage_urls(html: str, base_url: str) -> dict[str, str]:
+    """Find links to About, Contact, Team pages."""
+    soup = BeautifulSoup(html, "html.parser")
+    targets: dict[str, str] = {}
+
+    patterns = {
+        "about": re.compile(r"\babout\b", re.IGNORECASE),
+        "contact": re.compile(r"\bcontact\b", re.IGNORECASE),
+        "team": re.compile(r"\b(team|people|staff|leadership|management)\b", re.IGNORECASE),
+    }
+
+    for link in soup.find_all("a", href=True):
+        href = link.get("href", "")
+        text = link.get_text(strip=True).lower()
+        full_url = urljoin(base_url, href)
+
+        if urlparse(full_url).netloc != urlparse(base_url).netloc:
+            continue
+
+        for page_type, pattern in patterns.items():
+            if page_type not in targets:
+                if pattern.search(text) or pattern.search(href):
+                    targets[page_type] = full_url
+
+    return targets
+
+
+def _build_gemini_prompt(
+    company_name: str,
+    url: str,
+    sector: str,
+    equipment_keywords: list[str],
+    website_text: str,
+) -> str:
+    """Build the Gemini prompt to extract lead data from website text."""
+    keywords = ", ".join(equipment_keywords)
+    return f"""Analyze this company website text and extract structured lead data.
+
+Company: "{company_name}"
+Website: {url}
+Industry sector: {sector}
+
+WEBSITE TEXT:
+{website_text}
+
+EXTRACT THIS INFORMATION (only what you actually see in the text above):
+- Full company name
+- Location (city/town)
+- Phone number and email address
+- Key people: names and job titles (especially maintenance, engineering, operations, or plant managers)
+- Equipment mentioned: specifically look for {keywords}
+- Pain signals: any mention of breakdowns, reliability issues, old equipment, maintenance job postings, production challenges
+
+IMPORTANT: Only report information you actually see in the text. Never make up contact details.
+
+Return ONLY this JSON (no other text):
+{{
+  "company_name": "Full Company Name",
+  "location": "City, Country",
+  "phone": "phone or null",
+  "email": "email or null",
+  "company_description": "One paragraph summary of what they do",
+  "employee_count_estimate": "estimate or null",
+  "decision_makers": [{{"name": "Name", "job_title": "Title", "email": null, "phone": null}}],
+  "equipment_mentioned": ["list", "of", "equipment"],
+  "rotating_equipment_likely": true,
+  "equipment_evidence": "what you found in the text",
+  "pain_signals": [{{"signal_type": "type", "evidence": "what you found", "strength": 3}}]
+}}
+
+Pain signal types: breakdown_mention, old_equipment, no_predictive_maintenance, recruiting_maintenance, production_issues, compliance_pressure, energy_waste, reliability_concern"""
+
+
+async def _analyze_with_http(
+    name: str,
+    url: str,
+    sector: str,
+    equipment_keywords: list[str],
+    search_query: str,
+) -> CompanyLead | None:
+    """Analyze using HTTP scraping + Gemini (no browser needed)."""
+    all_text_parts: list[str] = []
+
+    async with httpx.AsyncClient(
+        headers={"User-Agent": _USER_AGENT},
+        verify=False,
+    ) as client:
+        homepage_html = await _fetch_page(url, client)
+        if not homepage_html:
+            logger.warning(f"Could not fetch homepage for {name}")
+            return None
+
+        homepage_text = _extract_text(homepage_html)
+        all_text_parts.append(f"=== HOMEPAGE ===\n{homepage_text}")
+
+        subpages = _find_subpage_urls(homepage_html, url)
+        for page_type, page_url in subpages.items():
+            html = await _fetch_page(page_url, client)
+            if html:
+                text = _extract_text(html)
+                all_text_parts.append(f"=== {page_type.upper()} PAGE ===\n{text}")
+                logger.info(f"  Fetched {page_type} page")
+
+    combined_text = "\n\n".join(all_text_parts)
+    if len(combined_text) > MAX_TEXT_FOR_LLM:
+        combined_text = combined_text[:MAX_TEXT_FOR_LLM] + "\n[...truncated]"
+
+    logger.info(f"  Scraped {len(all_text_parts)} pages, {len(combined_text)} chars")
+
+    prompt = _build_gemini_prompt(name, url, sector, equipment_keywords, combined_text)
+    gemini = _get_gemini_client()
+
+    response = gemini.models.generate_content(
+        model="gemini-2.0-flash",
+        contents=prompt,
+    )
+
+    if not response.text:
+        logger.warning(f"No response from Gemini for {name}")
+        return None
+
+    extracted = _parse_json_result(response.text)
+    if not extracted:
+        logger.warning(f"Could not parse Gemini response for {name}")
+        return None
+
+    return _build_lead(extracted, url, sector, search_query, combined_text)
+
+
+# ---------------------------------------------------------------------------
+# Public API
+# ---------------------------------------------------------------------------
 
 async def analyze_company(
     company: dict[str, str],
     sector: str,
     equipment_keywords: list[str],
 ) -> CompanyLead | None:
-    """Visit a company website using browser-use and extract structured lead data.
+    """Analyze a company website and extract structured lead data.
 
-    Uses a real Chromium browser controlled by Gemini for full JS rendering.
+    Uses browser-use Cloud if BROWSER_USE_API_KEY is set (best results —
+    handles JavaScript, SPAs, and complex sites).
+
+    Falls back to HTTP scraping + Gemini if no cloud key is configured
+    (works for most company websites, no extra setup needed).
     """
     name = company["name"]
     url = company["url"]
@@ -86,25 +328,22 @@ async def analyze_company(
     logger.info(f"Analyzing: {name} ({url})")
 
     try:
-        llm = _get_llm()
-        task = _build_task(name, url, sector, equipment_keywords)
+        if _has_browser_use_cloud():
+            logger.info(f"  Using browser-use Cloud")
+            lead = await _analyze_with_browser_use(
+                name, url, sector, equipment_keywords, search_query
+            )
+        else:
+            logger.info(f"  Using HTTP scraping + Gemini")
+            lead = await _analyze_with_http(
+                name, url, sector, equipment_keywords, search_query
+            )
 
-        agent = Agent(task=task, llm=llm)
-        history = await agent.run(max_steps=BROWSER_USE_MAX_STEPS)
-
-        result_text = history.final_result()
-        if not result_text:
-            logger.warning(f"No result from browser-use for {name}")
-            return None
-
-        extracted = _parse_json_result(result_text)
-        if not extracted:
-            logger.warning(f"Could not parse JSON result for {name}")
-            return None
-
-        lead = _build_lead(extracted, url, sector, search_query, result_text)
         if lead:
-            logger.info(f"Successfully analyzed: {lead.company_name}")
+            lead.lead_id = generate_lead_id(url)
+            sanitize_lead_data(lead)
+            logger.info(f"Successfully analyzed: {lead.company_name} (id: {lead.lead_id})")
+
         return lead
 
     except Exception as e:
@@ -112,16 +351,42 @@ async def analyze_company(
         return None
 
 
+# ---------------------------------------------------------------------------
+# Shared helpers
+# ---------------------------------------------------------------------------
+
 def _parse_json_result(text: str) -> dict | None:
-    """Extract JSON from the agent's result text."""
-    match = re.search(r"\{[\s\S]*\}", text)
-    if not match:
+    """Extract JSON using bracket-counting for reliable extraction."""
+    start = text.find("{")
+    if start == -1:
         return None
 
-    try:
-        return json.loads(match.group())
-    except json.JSONDecodeError:
-        return None
+    depth = 0
+    in_string = False
+    escape_next = False
+    for i, ch in enumerate(text[start:], start):
+        if escape_next:
+            escape_next = False
+            continue
+        if ch == "\\":
+            escape_next = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    return json.loads(text[start : i + 1])
+                except json.JSONDecodeError:
+                    return None
+
+    return None
 
 
 def _build_lead(

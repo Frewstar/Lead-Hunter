@@ -1,11 +1,12 @@
-"""Stage 3: Lead scoring via Gemini Flash (free tier).
+"""Stage 3: Lead scoring via deterministic pre-score + Gemini Flash.
 
-Scores each lead and generates cold call prep.
-No paid API needed — uses Google Gemini free tier.
+First computes a deterministic base score from structured data already
+extracted during analysis (equipment, pain signals, contacts). Then
+sends to Gemini for nuanced scoring and cold call prep generation.
 """
 
 import json
-import re
+import math
 
 from google import genai
 
@@ -13,19 +14,107 @@ from .config import SCORING_SYSTEM_PROMPT, EQUIPMENT_WEIGHT, PAIN_WEIGHT, ACCESS
 from .models import CompanyLead, LeadScore
 from .utils import logger, get_gemini_api_key
 
+# Module-level client, created once on first use
+_gemini_client: genai.Client | None = None
+
+
+def _get_client() -> genai.Client:
+    """Get or create the shared Gemini client."""
+    global _gemini_client
+    if _gemini_client is None:
+        _gemini_client = genai.Client(api_key=get_gemini_api_key())
+    return _gemini_client
+
+
+def compute_base_scores(lead: CompanyLead) -> dict[str, int]:
+    """Compute deterministic base scores from structured lead data.
+
+    Uses the actual extracted data (equipment list, pain signals,
+    decision makers) to produce a floor score before LLM evaluation.
+    This ensures scores are grounded in evidence, not just LLM opinion.
+
+    Returns:
+        Dict with equipment_score, pain_score, accessibility_score (each 1-5).
+    """
+    # Equipment score: based on count and type of equipment found
+    equip = lead.equipment
+    equip_count = len(equip.equipment_mentioned)
+    if equip_count >= 5:
+        equipment_score = 5
+    elif equip_count >= 3:
+        equipment_score = 4
+    elif equip_count >= 1:
+        equipment_score = 3
+    elif equip.rotating_equipment_likely:
+        equipment_score = 2
+    else:
+        equipment_score = 1
+
+    # Pain score: based on count and strength of pain signals
+    if lead.pain_signals:
+        avg_strength = sum(ps.strength for ps in lead.pain_signals) / len(lead.pain_signals)
+        signal_count = len(lead.pain_signals)
+        if signal_count >= 3 and avg_strength >= 3:
+            pain_score = 5
+        elif signal_count >= 2 or avg_strength >= 4:
+            pain_score = 4
+        elif avg_strength >= 3:
+            pain_score = 3
+        else:
+            pain_score = 2
+    else:
+        pain_score = 1
+
+    # Accessibility score: based on quality of contact info
+    has_dm_with_title = any(
+        dm.name and dm.job_title for dm in lead.decision_makers
+    )
+    has_dm_email = any(dm.email for dm in lead.decision_makers)
+    has_dm_phone = any(dm.phone for dm in lead.decision_makers)
+    has_company_contact = bool(lead.phone or lead.email)
+
+    if has_dm_with_title and (has_dm_email or has_dm_phone):
+        accessibility_score = 5
+    elif has_dm_with_title:
+        accessibility_score = 4
+    elif has_company_contact and lead.decision_makers:
+        accessibility_score = 3
+    elif has_company_contact:
+        accessibility_score = 2
+    else:
+        accessibility_score = 1
+
+    return {
+        "equipment_score": equipment_score,
+        "pain_score": pain_score,
+        "accessibility_score": accessibility_score,
+    }
+
 
 async def score_lead(lead: CompanyLead) -> CompanyLead:
-    """Score a lead and generate cold call prep using Gemini Flash.
+    """Score a lead using deterministic pre-scoring + Gemini Flash.
 
-    Free tier: 15 RPM, 1M tokens/day — more than enough.
+    1. Computes base scores from structured data (equipment, pain, contacts).
+    2. Sends to Gemini for nuanced scoring and call prep generation.
+    3. Averages base and LLM scores for the final result.
     """
-    client = genai.Client(api_key=get_gemini_api_key())
+    base = compute_base_scores(lead)
+    logger.info(
+        f"  Base scores for {lead.company_name}: "
+        f"E:{base['equipment_score']} P:{base['pain_score']} A:{base['accessibility_score']}"
+    )
+
+    client = _get_client()
     lead_summary = _build_lead_summary(lead)
 
     prompt = (
         f"{SCORING_SYSTEM_PROMPT}\n\n"
         f"Score this lead and generate cold call prep:\n\n"
         f"{lead_summary}\n\n"
+        f"Deterministic base scores (from structured data):\n"
+        f"  Equipment: {base['equipment_score']}/5, "
+        f"Pain: {base['pain_score']}/5, "
+        f"Accessibility: {base['accessibility_score']}/5\n\n"
         f"Return a JSON object with:\n"
         f'{{"equipment_score": 1-5, "pain_score": 1-5, '
         f'"accessibility_score": 1-5, "reasoning": "...", '
@@ -39,38 +128,61 @@ async def score_lead(lead: CompanyLead) -> CompanyLead:
         )
 
         if response.text:
-            score_data = _parse_score_response(response.text)
+            llm_data = _parse_score_response(response.text)
 
-            if score_data:
-                overall = round(
-                    score_data["equipment_score"] * EQUIPMENT_WEIGHT
-                    + score_data["pain_score"] * PAIN_WEIGHT
-                    + score_data["accessibility_score"] * ACCESSIBILITY_WEIGHT
-                )
+            if llm_data:
+                # Average base and LLM scores for a balanced result
+                final = {}
+                for key in ["equipment_score", "pain_score", "accessibility_score"]:
+                    avg = (base[key] + llm_data[key]) / 2
+                    final[key] = max(1, min(5, int(math.ceil(avg))))
+
+                overall = int(math.ceil(
+                    final["equipment_score"] * EQUIPMENT_WEIGHT
+                    + final["pain_score"] * PAIN_WEIGHT
+                    + final["accessibility_score"] * ACCESSIBILITY_WEIGHT
+                ))
                 overall = max(1, min(5, overall))
 
                 lead.score = LeadScore(
                     overall_score=overall,
-                    equipment_score=score_data["equipment_score"],
-                    pain_score=score_data["pain_score"],
-                    accessibility_score=score_data["accessibility_score"],
-                    reasoning=score_data.get("reasoning", ""),
+                    equipment_score=final["equipment_score"],
+                    pain_score=final["pain_score"],
+                    accessibility_score=final["accessibility_score"],
+                    reasoning=llm_data.get("reasoning", ""),
                 )
-                lead.suggested_opening = score_data.get("suggested_opening", "")
-                lead.suggested_value_prop = score_data.get("suggested_value_prop", "")
+                lead.suggested_opening = llm_data.get("suggested_opening", "")
+                lead.suggested_value_prop = llm_data.get("suggested_value_prop", "")
 
                 logger.info(
                     f"Scored {lead.company_name}: {overall}/5 "
-                    f"(E:{score_data['equipment_score']} "
-                    f"P:{score_data['pain_score']} "
-                    f"A:{score_data['accessibility_score']})"
+                    f"(E:{final['equipment_score']} "
+                    f"P:{final['pain_score']} "
+                    f"A:{final['accessibility_score']})"
                 )
-            else:
-                logger.warning(f"Could not parse score for {lead.company_name}")
+                return lead
+
+        logger.warning(f"Could not parse LLM score for {lead.company_name}, using base scores")
 
     except Exception as e:
-        logger.error(f"Scoring failed for {lead.company_name}: {e}")
+        logger.error(f"LLM scoring failed for {lead.company_name}: {e}")
+        logger.info(f"Falling back to base scores for {lead.company_name}")
 
+    # Fallback: use base scores only (never leave a lead unscored)
+    overall = int(math.ceil(
+        base["equipment_score"] * EQUIPMENT_WEIGHT
+        + base["pain_score"] * PAIN_WEIGHT
+        + base["accessibility_score"] * ACCESSIBILITY_WEIGHT
+    ))
+    overall = max(1, min(5, overall))
+
+    lead.score = LeadScore(
+        overall_score=overall,
+        equipment_score=base["equipment_score"],
+        pain_score=base["pain_score"],
+        accessibility_score=base["accessibility_score"],
+        reasoning="Scored using deterministic base scores (LLM unavailable)",
+    )
     return lead
 
 
@@ -125,19 +237,40 @@ def _build_lead_summary(lead: CompanyLead) -> str:
 
 
 def _parse_score_response(raw_result: str) -> dict | None:
-    """Parse the scoring response."""
-    match = re.search(r"\{[\s\S]*\}", raw_result)
-    if not match:
+    """Parse the scoring response using bracket-counting for reliable extraction."""
+    start = raw_result.find("{")
+    if start == -1:
         return None
 
-    try:
-        data = json.loads(match.group())
-        required = ["equipment_score", "pain_score", "accessibility_score"]
-        if all(k in data for k in required):
-            for key in required:
-                data[key] = max(1, min(5, int(data[key])))
-            return data
-    except (json.JSONDecodeError, ValueError):
-        pass
+    depth = 0
+    in_string = False
+    escape_next = False
+    for i, ch in enumerate(raw_result[start:], start):
+        if escape_next:
+            escape_next = False
+            continue
+        if ch == "\\":
+            escape_next = True
+            continue
+        if ch == '"':
+            in_string = not in_string
+            continue
+        if in_string:
+            continue
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                try:
+                    data = json.loads(raw_result[start : i + 1])
+                    required = ["equipment_score", "pain_score", "accessibility_score"]
+                    if all(k in data for k in required):
+                        for key in required:
+                            data[key] = max(1, min(5, int(data[key])))
+                        return data
+                except (json.JSONDecodeError, ValueError):
+                    pass
+                return None
 
     return None
