@@ -96,17 +96,23 @@ jobs:
 
       - name: Run Lead Hunter (location)
         if: inputs.mode == 'location'
+        env:
+          SECTOR: ${{ inputs.sector }}
         run: |
-          SECTOR_ARG=""
-          if [ -n "${{ inputs.sector }}" ]; then
-            SECTOR_ARG="--sector \"${{ inputs.sector }}\""
+          if [ -n "$SECTOR" ]; then
+            uv run python -m src.main \
+              --profile "${{ inputs.profile }}" \
+              --location "${{ inputs.location }}" \
+              --sector "$SECTOR" \
+              --max-leads ${{ inputs.max_leads }} \
+              --min-score ${{ inputs.min_score }}
+          else
+            uv run python -m src.main \
+              --profile "${{ inputs.profile }}" \
+              --location "${{ inputs.location }}" \
+              --max-leads ${{ inputs.max_leads }} \
+              --min-score ${{ inputs.min_score }}
           fi
-          uv run python -m src.main \
-            --profile "${{ inputs.profile }}" \
-            --location "${{ inputs.location }}" \
-            $SECTOR_ARG \
-            --max-leads ${{ inputs.max_leads }} \
-            --min-score ${{ inputs.min_score }}
 
       - name: Run Lead Hunter (sector)
         if: inputs.mode == 'sector'
