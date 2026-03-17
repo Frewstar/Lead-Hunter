@@ -125,10 +125,14 @@ class LeadGenerator:
             if lead:
                 leads.append(lead)
             else:
+                reason = company.get(
+                    "_failure_reason",
+                    "Analysis failed or returned no data",
+                )
                 run.skipped.append(SkippedCompany(
                     name=company["name"],
                     url=company["url"],
-                    reason="Analysis failed or returned no data",
+                    reason=reason,
                 ))
 
         run.total_companies_analyzed = len(leads)

@@ -6,9 +6,12 @@ SEARCH_CONFIGS = [
     {
         "sector": "Whisky & Distillery",
         "queries": [
-            "whisky distillery Scotland",
-            "Scotch whisky distillery operations",
-            "grain distillery Scotland",
+            "scotch whisky distillery company site:.com",
+            "scotch whisky distillery company site:.co.uk",
+            "independent whisky distillery Scotland about us",
+            "grain distillery Scotland contact",
+            "new whisky distillery Scotland operations",
+            "craft distillery Scotland",
         ],
         "equipment_keywords": [
             "mash tun", "still", "pump", "compressor", "cooling",
@@ -18,12 +21,12 @@ SEARCH_CONFIGS = [
     {
         "sector": "Food & Beverage",
         "queries": [
-            "food manufacturing Scotland",
-            "beverage production Scotland",
-            "dairy processing Scotland",
-            "fish processing Scotland",
-            "meat processing plant Scotland",
-            "brewery Scotland",
+            "food manufacturing company Scotland about us",
+            "beverage production company Scotland contact",
+            "dairy processing company Scotland site:.co.uk",
+            "fish processing company Scotland site:.co.uk",
+            "meat processing plant Scotland about us",
+            "craft brewery Scotland contact",
         ],
         "equipment_keywords": [
             "production line", "conveyor", "refrigeration", "compressor",
@@ -33,9 +36,10 @@ SEARCH_CONFIGS = [
     {
         "sector": "Oil & Gas",
         "queries": [
-            "oil gas operator Aberdeen Scotland",
-            "petroleum refinery Scotland",
-            "gas processing plant Scotland",
+            "oil gas operator company Aberdeen Scotland about",
+            "petroleum refinery Scotland site:.co.uk",
+            "gas processing plant Scotland contact",
+            "offshore oil company Aberdeen site:.com",
         ],
         "equipment_keywords": [
             "pump", "compressor", "turbine", "motor", "gearbox",
@@ -45,9 +49,10 @@ SEARCH_CONFIGS = [
     {
         "sector": "Pharmaceutical",
         "queries": [
-            "pharmaceutical manufacturing Scotland",
-            "pharma production facility Scotland",
-            "biotech manufacturing Scotland",
+            "pharmaceutical manufacturing company Scotland about us",
+            "pharma production facility Scotland site:.co.uk",
+            "biotech manufacturing Scotland contact",
+            "pharmaceutical company Scotland site:.com",
         ],
         "equipment_keywords": [
             "HVAC", "cleanroom", "compressor", "pump", "chiller",
@@ -57,9 +62,9 @@ SEARCH_CONFIGS = [
     {
         "sector": "Paper & Pulp",
         "queries": [
-            "paper mill Scotland",
-            "pulp manufacturing Scotland",
-            "tissue manufacturing Scotland",
+            "paper mill company Scotland about us",
+            "pulp manufacturing company Scotland site:.co.uk",
+            "tissue manufacturing Scotland contact",
         ],
         "equipment_keywords": [
             "paper machine", "dryer", "fan", "pump", "conveyor",
@@ -69,10 +74,10 @@ SEARCH_CONFIGS = [
     {
         "sector": "Power Generation",
         "queries": [
-            "power station Scotland",
-            "biomass power plant Scotland",
-            "combined heat power CHP Scotland",
-            "energy from waste Scotland",
+            "power station company Scotland about",
+            "biomass power plant Scotland site:.co.uk",
+            "combined heat power CHP company Scotland",
+            "energy from waste company Scotland contact",
         ],
         "equipment_keywords": [
             "turbine", "generator", "pump", "fan", "compressor",
@@ -82,8 +87,9 @@ SEARCH_CONFIGS = [
     {
         "sector": "Water Treatment",
         "queries": [
-            "water treatment works Scotland",
-            "wastewater treatment Scotland",
+            "water treatment company Scotland about us",
+            "wastewater treatment company Scotland site:.co.uk",
+            "water utility company Scotland contact",
         ],
         "equipment_keywords": [
             "pump", "blower", "aerator", "motor", "gearbox",
@@ -93,9 +99,9 @@ SEARCH_CONFIGS = [
     {
         "sector": "Chemical Processing",
         "queries": [
-            "chemical plant Scotland",
-            "chemical manufacturing Scotland",
-            "petrochemical Scotland",
+            "chemical manufacturing company Scotland about us",
+            "chemical plant company Scotland site:.co.uk",
+            "petrochemical company Scotland contact",
         ],
         "equipment_keywords": [
             "reactor", "pump", "compressor", "agitator", "motor",
@@ -105,9 +111,9 @@ SEARCH_CONFIGS = [
     {
         "sector": "Manufacturing",
         "queries": [
-            "manufacturing plant Scotland",
-            "engineering company Scotland",
-            "production facility Scotland",
+            "manufacturing company Scotland about us",
+            "engineering manufacturing company Scotland site:.co.uk",
+            "production facility company Scotland contact",
         ],
         "equipment_keywords": [
             "CNC", "motor", "pump", "compressor", "conveyor",
@@ -117,8 +123,9 @@ SEARCH_CONFIGS = [
     {
         "sector": "Timber & Sawmills",
         "queries": [
-            "sawmill Scotland",
-            "timber processing Scotland",
+            "sawmill company Scotland about us",
+            "timber processing company Scotland site:.co.uk",
+            "sawmill Scotland contact",
         ],
         "equipment_keywords": [
             "saw", "conveyor", "motor", "fan", "dust extraction",

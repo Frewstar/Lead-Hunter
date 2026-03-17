@@ -264,10 +264,14 @@ async def _analyze_with_http(
     ) as client:
         homepage_html = await _fetch_page(url, client)
         if not homepage_html:
-            logger.warning(f"Could not fetch homepage for {name}")
+            logger.warning(f"  Could not fetch homepage for {name} — site may be blocking requests")
             return None
 
         homepage_text = _extract_text(homepage_html)
+        if len(homepage_text.strip()) < 50:
+            logger.warning(f"  Homepage text too short ({len(homepage_text)} chars) for {name} — likely JS-only site")
+            return None
+
         all_text_parts.append(f"=== HOMEPAGE ===\n{homepage_text}")
 
         subpages = _find_subpage_urls(homepage_html, url)
@@ -275,30 +279,37 @@ async def _analyze_with_http(
             html = await _fetch_page(page_url, client)
             if html:
                 text = _extract_text(html)
-                all_text_parts.append(f"=== {page_type.upper()} PAGE ===\n{text}")
-                logger.info(f"  Fetched {page_type} page")
+                if len(text.strip()) > 20:
+                    all_text_parts.append(f"=== {page_type.upper()} PAGE ===\n{text}")
+                    logger.info(f"  Fetched {page_type} page ({len(text)} chars)")
 
     combined_text = "\n\n".join(all_text_parts)
     if len(combined_text) > MAX_TEXT_FOR_LLM:
         combined_text = combined_text[:MAX_TEXT_FOR_LLM] + "\n[...truncated]"
 
-    logger.info(f"  Scraped {len(all_text_parts)} pages, {len(combined_text)} chars")
+    logger.info(f"  Scraped {len(all_text_parts)} pages, {len(combined_text)} chars total")
 
-    prompt = _build_gemini_prompt(name, url, sector, equipment_keywords, combined_text)
-    gemini = _get_gemini_client()
+    try:
+        prompt = _build_gemini_prompt(name, url, sector, equipment_keywords, combined_text)
+        gemini = _get_gemini_client()
 
-    response = gemini.models.generate_content(
-        model="gemini-2.0-flash",
-        contents=prompt,
-    )
+        response = gemini.models.generate_content(
+            model="gemini-2.0-flash",
+            contents=prompt,
+        )
+    except Exception as e:
+        logger.error(f"  Gemini API error for {name}: {type(e).__name__}: {e}")
+        return None
 
     if not response.text:
-        logger.warning(f"No response from Gemini for {name}")
+        logger.warning(f"  Gemini returned empty response for {name}")
         return None
 
     extracted = _parse_json_result(response.text)
     if not extracted:
-        logger.warning(f"Could not parse Gemini response for {name}")
+        # Log first 200 chars of response to help debug parsing issues
+        snippet = response.text[:200].replace("\n", " ")
+        logger.warning(f"  Could not parse Gemini response for {name}: {snippet}...")
         return None
 
     return _build_lead(extracted, url, sector, search_query, combined_text)
@@ -320,6 +331,11 @@ async def analyze_company(
 
     Falls back to HTTP scraping + Gemini if no cloud key is configured
     (works for most company websites, no extra setup needed).
+
+    Returns:
+        CompanyLead on success, None on failure. When None is returned,
+        the failure reason is stored in company["_failure_reason"] so the
+        caller can include it in the skip record.
     """
     name = company["name"]
     url = company["url"]
@@ -343,11 +359,20 @@ async def analyze_company(
             lead.lead_id = generate_lead_id(url)
             sanitize_lead_data(lead)
             logger.info(f"Successfully analyzed: {lead.company_name} (id: {lead.lead_id})")
+        else:
+            company["_failure_reason"] = "Analysis returned no extractable data"
 
         return lead
 
+    except ValueError as e:
+        reason = f"Config error: {e}"
+        logger.error(f"Analysis failed for {name}: {reason}")
+        company["_failure_reason"] = reason
+        return None
     except Exception as e:
-        logger.error(f"Analysis failed for {name}: {e}")
+        reason = f"{type(e).__name__}: {e}"
+        logger.error(f"Analysis failed for {name}: {reason}")
+        company["_failure_reason"] = reason
         return None
 
 
