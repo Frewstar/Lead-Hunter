@@ -30,7 +30,19 @@ on:
       sector:
         description: "Sector (for 'sector' or 'location' mode — leave blank for all sectors)"
         required: false
-        type: string
+        type: choice
+        options:
+          - ""
+          - "Whisky & Distillery"
+          - "Food & Beverage"
+          - "Oil & Gas"
+          - "Pharmaceutical"
+          - "Paper & Pulp"
+          - "Power Generation"
+          - "Water Treatment"
+          - "Chemical Processing"
+          - "Manufacturing"
+          - "Timber & Sawmills"
         default: ""
       max_leads:
         description: "Maximum leads to generate"
@@ -52,7 +64,7 @@ on:
 jobs:
   generate-leads:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
 
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -132,4 +144,5 @@ jobs:
             output/*.json
             output/*.csv
             output/*.txt
+            output/.checkpoint_*.json
           retention-days: 90

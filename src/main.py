@@ -35,6 +35,7 @@ from dotenv import load_dotenv
 
 from .config import MAX_LEADS_PER_RUN
 from .export import export_csv, export_call_sheet, generate_email_draft
+from .checkpoint import Checkpoint, find_checkpoint
 from .generator import LeadGenerator, create_generator_interactive, list_saved_generators, run_location_pipeline
 from .profile import (
     BusinessProfile,
@@ -244,6 +245,9 @@ Examples:
   uv run python -m src.main --list-profiles
   uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --list-sectors
 
+  # Resume a cancelled/crashed search
+  uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --resume
+
   # Custom lead generators
   uv run python -m src.main create --profile profiles/it_managed_services.json
   uv run python -m src.main run-generator output/generators/renewables.json
@@ -390,6 +394,11 @@ Examples:
         action="store_true",
         help="List available business profiles",
     )
+    parser.add_argument(
+        "--resume",
+        action="store_true",
+        help="Resume a cancelled/crashed run from its checkpoint",
+    )
 
     args = parser.parse_args()
 
@@ -431,6 +440,57 @@ Examples:
         for sector_name in sectors:
             config = get_profile_sector_config(profile, sector_name)
             print(f"  - {sector_name} ({len(config.queries)} queries, {len(config.target_keywords)} keywords)")
+        return
+
+    # Handle --resume
+    if args.resume:
+        cp_path = find_checkpoint(args.output)
+        if not cp_path:
+            print(f"No checkpoint found in {args.output}/. Nothing to resume.")
+            return
+
+        cp = Checkpoint.load(cp_path)
+        logger.info(f"Found checkpoint: {cp.search_config} (run {cp.run_id}, stage: {cp.stage})")
+        logger.info(f"  Discovered: {len(cp.discovered_companies)} companies")
+        logger.info(f"  Analyzed: {len(cp.analyzed_leads)} leads")
+        logger.info(f"  Scored: {len(cp.scored_leads)} leads")
+
+        profile = _load_profile_or_exit(args)
+
+        # Check if it's a location pipeline (has location in data)
+        if cp.data.get("location"):
+            try:
+                asyncio.run(
+                    run_location_pipeline(
+                        location=cp.data["location"],
+                        profile=profile,
+                        sectors=cp.data.get("sectors") or None,
+                        max_leads=args.max_leads,
+                        output_dir=args.output,
+                        min_score=args.min_score,
+                        resume_checkpoint=cp,
+                    )
+                )
+            except Exception as e:
+                logger.error(f"Resume failed: {e}")
+        else:
+            # It's a regular generator run — rebuild and resume
+            gen = LeadGenerator(
+                name=cp.search_config,
+                queries=["(resumed)"],  # Not used — discovery is already done
+                profile=profile,
+            )
+            try:
+                asyncio.run(
+                    gen.run(
+                        max_leads=args.max_leads,
+                        output_dir=args.output,
+                        min_score=args.min_score,
+                        resume_checkpoint=cp,
+                    )
+                )
+            except Exception as e:
+                logger.error(f"Resume failed: {e}")
         return
 
     # Handle --location (requires profile)
