@@ -141,6 +141,9 @@ async def _analyze_with_browser_use(
     except asyncio.TimeoutError:
         logger.warning(f"  Browser-use timeout after {BROWSER_TIMEOUT}s for {name}")
         return None
+    except Exception as e:
+        logger.warning(f"  Browser-use error for {name}: {type(e).__name__}: {e}")
+        return None
 
     result_text = history.final_result()
     if not result_text:
