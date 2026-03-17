@@ -10,8 +10,8 @@ import math
 
 from google import genai
 
-from .config import SCORING_SYSTEM_PROMPT, EQUIPMENT_WEIGHT, PAIN_WEIGHT, ACCESSIBILITY_WEIGHT
 from .models import CompanyLead, LeadScore
+from .profile import BusinessProfile, build_scoring_prompt
 from .utils import logger, get_gemini_api_key
 
 # Module-level client, created once on first use
@@ -91,7 +91,21 @@ def compute_base_scores(lead: CompanyLead) -> dict[str, int]:
     }
 
 
-async def score_lead(lead: CompanyLead) -> CompanyLead:
+def _get_weights(profile: BusinessProfile | None) -> dict[str, float]:
+    """Get scoring weights from profile or defaults."""
+    if profile:
+        return {dim.name: dim.weight for dim in profile.scoring}
+    return {
+        "equipment_score": 0.40,
+        "pain_score": 0.35,
+        "accessibility_score": 0.25,
+    }
+
+
+async def score_lead(
+    lead: CompanyLead,
+    profile: BusinessProfile | None = None,
+) -> CompanyLead:
     """Score a lead using deterministic pre-scoring + Gemini Flash.
 
     1. Computes base scores from structured data (equipment, pain, contacts).
@@ -99,16 +113,20 @@ async def score_lead(lead: CompanyLead) -> CompanyLead:
     3. Averages base and LLM scores for the final result.
     """
     base = compute_base_scores(lead)
+    weights = _get_weights(profile)
+
     logger.info(
         f"  Base scores for {lead.company_name}: "
         f"E:{base['equipment_score']} P:{base['pain_score']} A:{base['accessibility_score']}"
     )
 
+    scoring_prompt = build_scoring_prompt(profile) if profile else _default_scoring_prompt()
+
     client = _get_client()
     lead_summary = _build_lead_summary(lead)
 
     prompt = (
-        f"{SCORING_SYSTEM_PROMPT}\n\n"
+        f"{scoring_prompt}\n\n"
         f"Score this lead and generate cold call prep:\n\n"
         f"{lead_summary}\n\n"
         f"Deterministic base scores (from structured data):\n"
@@ -138,9 +156,9 @@ async def score_lead(lead: CompanyLead) -> CompanyLead:
                     final[key] = max(1, min(5, int(math.ceil(avg))))
 
                 overall = int(math.ceil(
-                    final["equipment_score"] * EQUIPMENT_WEIGHT
-                    + final["pain_score"] * PAIN_WEIGHT
-                    + final["accessibility_score"] * ACCESSIBILITY_WEIGHT
+                    final["equipment_score"] * weights.get("equipment_score", 0.40)
+                    + final["pain_score"] * weights.get("pain_score", 0.35)
+                    + final["accessibility_score"] * weights.get("accessibility_score", 0.25)
                 ))
                 overall = max(1, min(5, overall))
 
@@ -170,9 +188,9 @@ async def score_lead(lead: CompanyLead) -> CompanyLead:
 
     # Fallback: use base scores only (never leave a lead unscored)
     overall = int(math.ceil(
-        base["equipment_score"] * EQUIPMENT_WEIGHT
-        + base["pain_score"] * PAIN_WEIGHT
-        + base["accessibility_score"] * ACCESSIBILITY_WEIGHT
+        base["equipment_score"] * weights.get("equipment_score", 0.40)
+        + base["pain_score"] * weights.get("pain_score", 0.35)
+        + base["accessibility_score"] * weights.get("accessibility_score", 0.25)
     ))
     overall = max(1, min(5, overall))
 
@@ -184,6 +202,19 @@ async def score_lead(lead: CompanyLead) -> CompanyLead:
         reasoning="Scored using deterministic base scores (LLM unavailable)",
     )
     return lead
+
+
+def _default_scoring_prompt() -> str:
+    """Fallback scoring prompt when no profile is loaded."""
+    return """You are a lead scoring assistant. Score each lead on three dimensions (1-5):
+
+EQUIPMENT SCORE: How much relevant infrastructure/equipment does this company have?
+PAIN SCORE: How much do they need help? Look for pain signals, growth, and challenges.
+ACCESSIBILITY SCORE: How easy is it to reach decision makers?
+
+OVERALL SCORE = weighted average: Equipment (40%) + Pain (35%) + Accessibility (25%)
+
+Also generate a cold call opening line and value proposition."""
 
 
 def _build_lead_summary(lead: CompanyLead) -> str:

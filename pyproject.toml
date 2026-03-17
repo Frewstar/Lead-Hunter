@@ -1,7 +1,7 @@
 [project]
-name = "ailsa-lead-hunter"
-version = "0.3.0"
-description = "AI-powered lead generation for Ailsa Reliability Solutions"
+name = "lead-hunter"
+version = "1.0.0"
+description = "AI-powered lead generation tool — configurable for any B2B sales team"
 requires-python = ">=3.11"
 dependencies = [
     "browser-use>=0.1.0",
@@ -10,6 +10,7 @@ dependencies = [
     "google-genai>=1.0.0",
     "httpx>=0.27.0",
     "beautifulsoup4>=4.12.0",
+    "crawl4ai>=0.8.0",
     "pydantic>=2.0.0",
     "python-dotenv>=1.0.0",
 ]
