@@ -22,9 +22,10 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+from .checkpoint import Checkpoint, find_checkpoint
 from .config import DELAY_BETWEEN_SITE_VISITS, MAX_LEADS_PER_RUN, REGION_CODES
 from .export import export_csv, export_call_sheet
-from .models import SearchRun, SkippedCompany
+from .models import SearchRun, CompanyLead, SkippedCompany
 from .profile import BusinessProfile
 from .search import discover_companies, discover_companies_by_location
 from .analyze import analyze_company
@@ -69,6 +70,7 @@ class LeadGenerator:
         output_dir: str = "output",
         min_score: int = 1,
         dedup: bool = True,
+        resume_checkpoint: Checkpoint | None = None,
     ) -> SearchRun:
         """Run the full lead generation pipeline with this generator's config.
 
@@ -77,14 +79,27 @@ class LeadGenerator:
             output_dir: Directory for JSON output.
             min_score: Minimum score to include in exports (1-5).
             dedup: If True, skip companies already in previous runs.
+            resume_checkpoint: If provided, resume from this checkpoint.
 
         Returns:
             SearchRun with all discovered, analyzed, and scored leads.
         """
+        cp = resume_checkpoint
+        resuming = cp is not None
+
+        if resuming:
+            run_id = cp.run_id
+            started_at = cp.data["started_at"]
+            logger.info(f"RESUMING from checkpoint (run {run_id}, stage: {cp.stage})")
+        else:
+            run_id = str(uuid.uuid4())[:8]
+            started_at = datetime.now().isoformat()
+            cp = Checkpoint(run_id, self.name, output_dir)
+
         run = SearchRun(
-            run_id=str(uuid.uuid4())[:8],
+            run_id=run_id,
             search_config=self.name,
-            started_at=datetime.now().isoformat(),
+            started_at=started_at,
         )
 
         # Map region name to DuckDuckGo region code
@@ -102,47 +117,68 @@ class LeadGenerator:
         logger.info(f"{'=' * 60}")
 
         # Stage 1: Discovery
-        logger.info("\n--- STAGE 1: DISCOVERY ---")
-        companies = await discover_companies(
-            self.queries, max_per_query=10, region=region_code
-        )
+        if resuming and cp.stage != "init":
+            companies = cp.discovered_companies
+            logger.info(f"\n--- STAGE 1: DISCOVERY (resumed — {len(companies)} companies from checkpoint) ---")
+        else:
+            logger.info("\n--- STAGE 1: DISCOVERY ---")
+            companies = await discover_companies(
+                self.queries, max_per_query=10, region=region_code
+            )
+            companies = companies[:max_leads]
+            cp.save_discovery(companies, started_at)
+
         run.total_companies_found = len(companies)
 
         if not companies:
             logger.warning("No companies found. Try different search queries.")
             run.completed_at = datetime.now().isoformat()
             save_results(run, output_dir)
+            cp.mark_complete()
             return run
 
-        companies = companies[:max_leads]
         logger.info(f"Proceeding to analyze {len(companies)} companies")
 
         # Stage 2: Analysis
-        logger.info("\n--- STAGE 2: ANALYSIS ---")
-        leads = []
-        for i, company in enumerate(companies):
-            if i > 0:
-                await rate_limit(DELAY_BETWEEN_SITE_VISITS, "between site visits")
+        if resuming and cp.stage in ("analyzing", "scoring"):
+            leads = [CompanyLead(**ld) for ld in cp.analyzed_leads]
+            run.skipped = [SkippedCompany(**s) for s in cp.skipped]
+            start_index = cp.next_analysis_index
+            logger.info(f"\n--- STAGE 2: ANALYSIS (resuming from #{start_index + 1}/{len(companies)}) ---")
+        else:
+            leads = []
+            start_index = 0
+            logger.info("\n--- STAGE 2: ANALYSIS ---")
 
-            logger.info(f"\n[{i + 1}/{len(companies)}] {company['name']}")
-            lead = await analyze_company(
-                company,
-                sector=self.name,
-                equipment_keywords=self.equipment_keywords,
-                profile=self.profile,
-            )
-            if lead:
-                leads.append(lead)
-            else:
-                reason = company.get(
-                    "_failure_reason",
-                    "Analysis failed or returned no data",
+        # Only continue analysis if not already past it
+        if cp.stage != "scoring":
+            for i in range(start_index, len(companies)):
+                company = companies[i]
+                if i > 0:
+                    await rate_limit(DELAY_BETWEEN_SITE_VISITS, "between site visits")
+
+                logger.info(f"\n[{i + 1}/{len(companies)}] {company['name']}")
+                lead = await analyze_company(
+                    company,
+                    sector=self.name,
+                    equipment_keywords=self.equipment_keywords,
+                    profile=self.profile,
                 )
-                run.skipped.append(SkippedCompany(
-                    name=company["name"],
-                    url=company["url"],
-                    reason=reason,
-                ))
+                if lead:
+                    leads.append(lead)
+                    cp.save_analyzed_lead(lead.model_dump(), i)
+                else:
+                    reason = company.get(
+                        "_failure_reason",
+                        "Analysis failed or returned no data",
+                    )
+                    skipped = SkippedCompany(
+                        name=company["name"],
+                        url=company["url"],
+                        reason=reason,
+                    )
+                    run.skipped.append(skipped)
+                    cp.save_skipped(skipped.model_dump())
 
         run.total_companies_analyzed = len(leads)
         logger.info(f"\nAnalyzed {len(leads)} of {len(companies)} companies successfully")
@@ -154,6 +190,7 @@ class LeadGenerator:
             logger.warning("No leads generated from analysis.")
             run.completed_at = datetime.now().isoformat()
             save_results(run, output_dir)
+            cp.mark_complete()
             return run
 
         # Cross-run deduplication
@@ -161,19 +198,31 @@ class LeadGenerator:
             leads = deduplicate_leads_across_runs(leads, output_dir)
 
         # Stage 3: Scoring
-        logger.info("\n--- STAGE 3: SCORING ---")
-        for i, lead in enumerate(leads):
+        if resuming and cp.stage == "scoring":
+            scored_leads = [CompanyLead(**ld) for ld in cp.scored_leads]
+            start_score = cp.next_scoring_index
+            logger.info(f"\n--- STAGE 3: SCORING (resuming from #{start_score + 1}/{len(leads)}) ---")
+        else:
+            scored_leads = []
+            start_score = 0
+            logger.info("\n--- STAGE 3: SCORING ---")
+
+        for i in range(start_score, len(leads)):
+            lead = leads[i]
             logger.info(f"Scoring [{i + 1}/{len(leads)}]: {lead.company_name}")
             lead = await score_lead(lead, profile=self.profile)
+            scored_leads.append(lead)
+            cp.save_scored_lead(lead.model_dump(), i)
 
-        leads.sort(key=lambda l: l.score.overall_score, reverse=True)
-        run.leads = leads
+        scored_leads.sort(key=lambda l: l.score.overall_score, reverse=True)
+        run.leads = scored_leads
         run.completed_at = datetime.now().isoformat()
 
         # Save results in multiple formats
         save_results(run, output_dir)
         export_csv(run, output_dir)
         export_call_sheet(run, output_dir, min_score=min_score)
+        cp.mark_complete()
 
         _print_summary(run)
 
@@ -318,29 +367,25 @@ async def run_location_pipeline(
     max_leads: int = MAX_LEADS_PER_RUN,
     output_dir: str = "output",
     min_score: int = 1,
+    resume_checkpoint: Checkpoint | None = None,
 ) -> SearchRun:
     """Run lead generation focused on a specific location.
 
-    Searches for companies near the given city/town across all (or selected)
-    sectors from the profile. Uses Maps-heavy discovery since we're looking
-    for local businesses.
+    Saves progress after every step so cancelled runs can be resumed
+    with --resume. Uses checkpoint files in the output directory.
 
     Usage:
         # "I'm going to Glasgow, find me leads"
         run = await run_location_pipeline("Glasgow", profile)
 
-        # "I'm visiting Montrose, just whisky and manufacturing"
-        run = await run_location_pipeline(
-            "Montrose", profile,
-            sectors=["Whisky & Distillery", "Manufacturing"]
-        )
+        # Resume a cancelled run
+        run = await run_location_pipeline("Glasgow", profile, resume_checkpoint=cp)
     """
     from .profile import get_profile_sector_config, get_profile_sectors
 
     # Determine which sectors to search
     all_sector_names = get_profile_sectors(profile)
     if sectors:
-        # Validate requested sectors exist in profile
         for s in sectors:
             if not get_profile_sector_config(profile, s):
                 available = ", ".join(all_sector_names)
@@ -349,10 +394,24 @@ async def run_location_pipeline(
     else:
         target_sectors = all_sector_names
 
+    cp = resume_checkpoint
+    resuming = cp is not None
+
+    if resuming:
+        run_id = cp.run_id
+        started_at = cp.data["started_at"]
+        search_config = cp.search_config
+        logger.info(f"RESUMING from checkpoint (run {run_id}, stage: {cp.stage})")
+    else:
+        run_id = str(uuid.uuid4())[:8]
+        started_at = datetime.now().isoformat()
+        search_config = f"{location} — {', '.join(target_sectors[:3])}{'...' if len(target_sectors) > 3 else ''}"
+        cp = Checkpoint(run_id, search_config, output_dir)
+
     run = SearchRun(
-        run_id=str(uuid.uuid4())[:8],
-        search_config=f"{location} — {', '.join(target_sectors[:3])}{'...' if len(target_sectors) > 3 else ''}",
-        started_at=datetime.now().isoformat(),
+        run_id=run_id,
+        search_config=search_config,
+        started_at=started_at,
     )
 
     region_code = REGION_CODES.get(profile.target_region, "uk-en")
@@ -365,84 +424,100 @@ async def run_location_pipeline(
     logger.info(f"{'=' * 60}")
 
     # Stage 1: Discovery — search each sector in this location
-    logger.info("\n--- STAGE 1: LOCATION DISCOVERY ---")
-    all_companies: list[dict[str, str]] = []
+    if resuming and cp.stage != "init":
+        all_companies = cp.discovered_companies
+        logger.info(f"\n--- STAGE 1: LOCATION DISCOVERY (resumed — {len(all_companies)} companies from checkpoint) ---")
+    else:
+        logger.info("\n--- STAGE 1: LOCATION DISCOVERY ---")
+        all_companies: list[dict[str, str]] = []
 
-    for sector_name in target_sectors:
-        config = get_profile_sector_config(profile, sector_name)
-        if not config:
-            continue
+        for sector_name in target_sectors:
+            config = get_profile_sector_config(profile, sector_name)
+            if not config:
+                continue
 
-        # Build sector keywords from query terms (strip search modifiers)
-        sector_keywords = []
-        for q in config.queries:
-            # Extract meaningful words from queries
-            clean = q.lower()
-            for remove in ["site:.co.uk", "site:.com", "site:.ac.uk",
-                           "about us", "about", "contact", "company"]:
-                clean = clean.replace(remove, "")
-            # Add the cleaned query as a keyword phrase
-            clean = clean.strip()
-            if clean and clean != profile.target_region.lower():
-                sector_keywords.append(clean)
+            sector_keywords = []
+            for q in config.queries:
+                clean = q.lower()
+                for remove in ["site:.co.uk", "site:.com", "site:.ac.uk",
+                               "about us", "about", "contact", "company"]:
+                    clean = clean.replace(remove, "")
+                clean = clean.strip()
+                if clean and clean != profile.target_region.lower():
+                    sector_keywords.append(clean)
 
-        # Also add the sector name itself
-        sector_keywords.insert(0, sector_name.lower())
+            sector_keywords.insert(0, sector_name.lower())
 
-        companies = await discover_companies_by_location(
-            location=location,
-            sector_keywords=sector_keywords,
-            sector_name=sector_name,
-            max_results=max(5, max_leads // len(target_sectors)),
-            region=region_code,
-        )
+            companies = await discover_companies_by_location(
+                location=location,
+                sector_keywords=sector_keywords,
+                sector_name=sector_name,
+                max_results=max(5, max_leads // len(target_sectors)),
+                region=region_code,
+            )
 
-        # Tag companies with their sector
-        for c in companies:
-            c["_sector"] = sector_name
-            c["_keywords"] = config.target_keywords
-        all_companies.extend(companies)
+            for c in companies:
+                c["_sector"] = sector_name
+                c["_keywords"] = config.target_keywords
+            all_companies.extend(companies)
 
-    # Deduplicate across sectors
-    from .utils import deduplicate_urls
-    all_companies = deduplicate_urls(all_companies)
+        from .utils import deduplicate_urls
+        all_companies = deduplicate_urls(all_companies)
+        all_companies = all_companies[:max_leads]
+
+        # Save discovery checkpoint — this is where the 30 mins of work goes
+        cp.save_discovery(all_companies, started_at, location, target_sectors)
+
     run.total_companies_found = len(all_companies)
 
     if not all_companies:
         logger.warning(f"No companies found near {location}. Try a larger city.")
         run.completed_at = datetime.now().isoformat()
         save_results(run, output_dir)
+        cp.mark_complete()
         return run
 
-    all_companies = all_companies[:max_leads]
     logger.info(f"\nFound {len(all_companies)} unique companies near {location}")
 
     # Stage 2: Analysis
-    logger.info("\n--- STAGE 2: ANALYSIS ---")
-    leads = []
-    for i, company in enumerate(all_companies):
-        if i > 0:
-            await rate_limit(DELAY_BETWEEN_SITE_VISITS, "between site visits")
+    if resuming and cp.stage in ("analyzing", "scoring"):
+        leads = [CompanyLead(**ld) for ld in cp.analyzed_leads]
+        run.skipped = [SkippedCompany(**s) for s in cp.skipped]
+        start_index = cp.next_analysis_index
+        logger.info(f"\n--- STAGE 2: ANALYSIS (resuming from #{start_index + 1}/{len(all_companies)}) ---")
+    else:
+        leads = []
+        start_index = 0
+        logger.info("\n--- STAGE 2: ANALYSIS ---")
 
-        sector = company.get("_sector", "General")
-        keywords = company.get("_keywords", [])
+    if cp.stage != "scoring":
+        for i in range(start_index, len(all_companies)):
+            company = all_companies[i]
+            if i > 0:
+                await rate_limit(DELAY_BETWEEN_SITE_VISITS, "between site visits")
 
-        logger.info(f"\n[{i + 1}/{len(all_companies)}] {company['name']} ({sector})")
-        lead = await analyze_company(
-            company,
-            sector=sector,
-            equipment_keywords=keywords,
-            profile=profile,
-        )
-        if lead:
-            leads.append(lead)
-        else:
-            reason = company.get("_failure_reason", "Analysis failed or returned no data")
-            run.skipped.append(SkippedCompany(
-                name=company["name"],
-                url=company["url"],
-                reason=reason,
-            ))
+            sector = company.get("_sector", "General")
+            keywords = company.get("_keywords", [])
+
+            logger.info(f"\n[{i + 1}/{len(all_companies)}] {company['name']} ({sector})")
+            lead = await analyze_company(
+                company,
+                sector=sector,
+                equipment_keywords=keywords,
+                profile=profile,
+            )
+            if lead:
+                leads.append(lead)
+                cp.save_analyzed_lead(lead.model_dump(), i)
+            else:
+                reason = company.get("_failure_reason", "Analysis failed or returned no data")
+                skipped = SkippedCompany(
+                    name=company["name"],
+                    url=company["url"],
+                    reason=reason,
+                )
+                run.skipped.append(skipped)
+                cp.save_skipped(skipped.model_dump())
 
     run.total_companies_analyzed = len(leads)
     logger.info(f"\nAnalyzed {len(leads)} of {len(all_companies)} companies")
@@ -451,21 +526,34 @@ async def run_location_pipeline(
         logger.warning("No leads generated from analysis.")
         run.completed_at = datetime.now().isoformat()
         save_results(run, output_dir)
+        cp.mark_complete()
         return run
 
     # Stage 3: Scoring
-    logger.info("\n--- STAGE 3: SCORING ---")
-    for i, lead in enumerate(leads):
+    if resuming and cp.stage == "scoring":
+        scored_leads = [CompanyLead(**ld) for ld in cp.scored_leads]
+        start_score = cp.next_scoring_index
+        logger.info(f"\n--- STAGE 3: SCORING (resuming from #{start_score + 1}/{len(leads)}) ---")
+    else:
+        scored_leads = []
+        start_score = 0
+        logger.info("\n--- STAGE 3: SCORING ---")
+
+    for i in range(start_score, len(leads)):
+        lead = leads[i]
         logger.info(f"Scoring [{i + 1}/{len(leads)}]: {lead.company_name}")
         lead = await score_lead(lead, profile=profile)
+        scored_leads.append(lead)
+        cp.save_scored_lead(lead.model_dump(), i)
 
-    leads.sort(key=lambda l: l.score.overall_score, reverse=True)
-    run.leads = leads
+    scored_leads.sort(key=lambda l: l.score.overall_score, reverse=True)
+    run.leads = scored_leads
     run.completed_at = datetime.now().isoformat()
 
     save_results(run, output_dir)
     export_csv(run, output_dir)
     export_call_sheet(run, output_dir, min_score=min_score)
+    cp.mark_complete()
 
     _print_summary(run)
 
