@@ -31,8 +31,10 @@ SKIP_DOMAINS = {
     "pinterest.com", "tiktok.com", "glassdoor.com",
     # Directories & review sites
     "wikipedia.org", "yell.com", "trustpilot.com", "yelp.com",
-    # E-commerce
+    "192.com", "checkacompany.co.uk", "allhealthandcare.co.uk",
+    # E-commerce & retail
     "amazon.co.uk", "amazon.com", "ebay.co.uk", "ebay.com",
+    "tesco.com", "sainsburys.co.uk", "asda.com", "boots.com",
     # Government
     "gov.uk", "gov.scot",
     # News & media
@@ -41,10 +43,15 @@ SKIP_DOMAINS = {
     "thetimes.co.uk", "telegraph.co.uk", "independent.co.uk",
     "mirror.co.uk", "metro.co.uk", "express.co.uk",
     "cntraveller.com", "elitetraveler.com",
-    # Tourism & travel
+    # Tourism & travel & flights
     "tripadvisor.com", "tripadvisor.co.uk", "getyourguide.com",
     "visitscotland.com", "viator.com", "booking.com",
-    "expedia.co.uk", "lonelyplanet.com",
+    "expedia.co.uk", "expedia.com", "lonelyplanet.com",
+    "skyscanner.net", "skyscanner.com", "kayak.com", "kayak.co.uk",
+    "opodo.co.uk", "opodo.com", "lastminute.com",
+    "easyjet.com", "ryanair.com", "britishairways.com",
+    # Time / utility sites
+    "timeanddate.com", "worldtimebuddy.com",
     # Stock photos & media
     "alamy.com", "shutterstock.com", "gettyimages.com",
     # Aggregators & platforms
@@ -52,6 +59,8 @@ SKIP_DOMAINS = {
     "substack.com",
     # Ferry / transport blogs (not target companies)
     "northlinkferries.co.uk", "calmac.co.uk",
+    # Generic directories & store locators
+    "glasgowonline.co.uk", "thomsonlocal.com", "hotfrog.co.uk",
 }
 
 # Title patterns that indicate non-company pages (listicles, articles, guides)
@@ -63,6 +72,13 @@ _NON_COMPANY_TITLE_PATTERNS = [
     "how to ", "what is ", "what are ",
     " vs ", " versus ",
     "review:", "reviews of",
+    "full list of ", "list of ",
+    "cheap flights", "flights from", "flights to",
+    "hotels in", "hotels near",
+    "local time in", "current time",
+    "opening hours", "store locator",
+    "nearest ", "near me",
+    "pharmacies near", "pharmacy near",
 ]
 
 MAX_RETRIES = 3
@@ -148,8 +164,8 @@ async def discover_companies_by_location(
     # Build location-targeted web queries
     location_queries = []
     for kw in sector_keywords[:3]:
-        location_queries.append(f"{kw} {location}")
-        location_queries.append(f"{kw} near {location} site:.co.uk")
+        location_queries.append(f"{kw} company {location}")
+        location_queries.append(f"{kw} {location} site:.co.uk")
 
     # Web search with location queries
     for i, query in enumerate(location_queries):
