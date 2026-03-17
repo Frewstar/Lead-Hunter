@@ -26,7 +26,7 @@ from .config import DELAY_BETWEEN_SITE_VISITS, MAX_LEADS_PER_RUN, REGION_CODES
 from .export import export_csv, export_call_sheet
 from .models import SearchRun, SkippedCompany
 from .profile import BusinessProfile
-from .search import discover_companies
+from .search import discover_companies, discover_companies_by_location
 from .analyze import analyze_company
 from .score import score_lead
 from .utils import logger, rate_limit, save_results, deduplicate_leads_across_runs
@@ -309,6 +309,167 @@ def create_generator_interactive(profile: BusinessProfile | None = None) -> Lead
         gen.save(save_path)
 
     return gen
+
+
+async def run_location_pipeline(
+    location: str,
+    profile: BusinessProfile,
+    sectors: list[str] | None = None,
+    max_leads: int = MAX_LEADS_PER_RUN,
+    output_dir: str = "output",
+    min_score: int = 1,
+) -> SearchRun:
+    """Run lead generation focused on a specific location.
+
+    Searches for companies near the given city/town across all (or selected)
+    sectors from the profile. Uses Maps-heavy discovery since we're looking
+    for local businesses.
+
+    Usage:
+        # "I'm going to Glasgow, find me leads"
+        run = await run_location_pipeline("Glasgow", profile)
+
+        # "I'm visiting Montrose, just whisky and manufacturing"
+        run = await run_location_pipeline(
+            "Montrose", profile,
+            sectors=["Whisky & Distillery", "Manufacturing"]
+        )
+    """
+    from .profile import get_profile_sector_config, get_profile_sectors
+
+    # Determine which sectors to search
+    all_sector_names = get_profile_sectors(profile)
+    if sectors:
+        # Validate requested sectors exist in profile
+        for s in sectors:
+            if not get_profile_sector_config(profile, s):
+                available = ", ".join(all_sector_names)
+                raise ValueError(f"Unknown sector: '{s}'. Available: {available}")
+        target_sectors = sectors
+    else:
+        target_sectors = all_sector_names
+
+    run = SearchRun(
+        run_id=str(uuid.uuid4())[:8],
+        search_config=f"{location} — {', '.join(target_sectors[:3])}{'...' if len(target_sectors) > 3 else ''}",
+        started_at=datetime.now().isoformat(),
+    )
+
+    region_code = REGION_CODES.get(profile.target_region, "uk-en")
+
+    logger.info(f"{'=' * 60}")
+    logger.info(f"LOCATION HUNT — {location}")
+    logger.info(f"Profile: {profile.business_name}")
+    logger.info(f"Sectors: {len(target_sectors)} — {', '.join(target_sectors)}")
+    logger.info(f"Max leads: {max_leads}")
+    logger.info(f"{'=' * 60}")
+
+    # Stage 1: Discovery — search each sector in this location
+    logger.info("\n--- STAGE 1: LOCATION DISCOVERY ---")
+    all_companies: list[dict[str, str]] = []
+
+    for sector_name in target_sectors:
+        config = get_profile_sector_config(profile, sector_name)
+        if not config:
+            continue
+
+        # Build sector keywords from query terms (strip search modifiers)
+        sector_keywords = []
+        for q in config.queries:
+            # Extract meaningful words from queries
+            clean = q.lower()
+            for remove in ["site:.co.uk", "site:.com", "site:.ac.uk",
+                           "about us", "about", "contact", "company"]:
+                clean = clean.replace(remove, "")
+            # Add the cleaned query as a keyword phrase
+            clean = clean.strip()
+            if clean and clean != profile.target_region.lower():
+                sector_keywords.append(clean)
+
+        # Also add the sector name itself
+        sector_keywords.insert(0, sector_name.lower())
+
+        companies = await discover_companies_by_location(
+            location=location,
+            sector_keywords=sector_keywords,
+            sector_name=sector_name,
+            max_results=max(5, max_leads // len(target_sectors)),
+            region=region_code,
+        )
+
+        # Tag companies with their sector
+        for c in companies:
+            c["_sector"] = sector_name
+            c["_keywords"] = config.target_keywords
+        all_companies.extend(companies)
+
+    # Deduplicate across sectors
+    from .utils import deduplicate_urls
+    all_companies = deduplicate_urls(all_companies)
+    run.total_companies_found = len(all_companies)
+
+    if not all_companies:
+        logger.warning(f"No companies found near {location}. Try a larger city.")
+        run.completed_at = datetime.now().isoformat()
+        save_results(run, output_dir)
+        return run
+
+    all_companies = all_companies[:max_leads]
+    logger.info(f"\nFound {len(all_companies)} unique companies near {location}")
+
+    # Stage 2: Analysis
+    logger.info("\n--- STAGE 2: ANALYSIS ---")
+    leads = []
+    for i, company in enumerate(all_companies):
+        if i > 0:
+            await rate_limit(DELAY_BETWEEN_SITE_VISITS, "between site visits")
+
+        sector = company.get("_sector", "General")
+        keywords = company.get("_keywords", [])
+
+        logger.info(f"\n[{i + 1}/{len(all_companies)}] {company['name']} ({sector})")
+        lead = await analyze_company(
+            company,
+            sector=sector,
+            equipment_keywords=keywords,
+            profile=profile,
+        )
+        if lead:
+            leads.append(lead)
+        else:
+            reason = company.get("_failure_reason", "Analysis failed or returned no data")
+            run.skipped.append(SkippedCompany(
+                name=company["name"],
+                url=company["url"],
+                reason=reason,
+            ))
+
+    run.total_companies_analyzed = len(leads)
+    logger.info(f"\nAnalyzed {len(leads)} of {len(all_companies)} companies")
+
+    if not leads:
+        logger.warning("No leads generated from analysis.")
+        run.completed_at = datetime.now().isoformat()
+        save_results(run, output_dir)
+        return run
+
+    # Stage 3: Scoring
+    logger.info("\n--- STAGE 3: SCORING ---")
+    for i, lead in enumerate(leads):
+        logger.info(f"Scoring [{i + 1}/{len(leads)}]: {lead.company_name}")
+        lead = await score_lead(lead, profile=profile)
+
+    leads.sort(key=lambda l: l.score.overall_score, reverse=True)
+    run.leads = leads
+    run.completed_at = datetime.now().isoformat()
+
+    save_results(run, output_dir)
+    export_csv(run, output_dir)
+    export_call_sheet(run, output_dir, min_score=min_score)
+
+    _print_summary(run)
+
+    return run
 
 
 def list_saved_generators(directory: str = "output/generators") -> list[dict]:

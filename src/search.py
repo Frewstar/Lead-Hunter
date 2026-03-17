@@ -123,6 +123,128 @@ async def discover_companies(
     return unique
 
 
+async def discover_companies_by_location(
+    location: str,
+    sector_keywords: list[str],
+    sector_name: str,
+    max_results: int = 15,
+    region: str = "uk-en",
+) -> list[dict[str, str]]:
+    """Find companies near a specific location across all strategies.
+
+    Builds location-targeted queries from sector keywords and runs
+    web search, Maps, and LinkedIn discovery focused on the given area.
+
+    Args:
+        location: City or town name, e.g. "Glasgow", "Montrose", "Aberdeen"
+        sector_keywords: Keywords describing the sector, e.g. ["distillery", "whisky"]
+        sector_name: Human-readable sector name for logging
+        max_results: Max companies to return
+        region: DuckDuckGo region code
+    """
+    logger.info(f"\n--- Location search: {sector_name} near {location} ---")
+    all_companies: list[dict[str, str]] = []
+
+    # Build location-targeted web queries
+    location_queries = []
+    for kw in sector_keywords[:3]:
+        location_queries.append(f"{kw} {location}")
+        location_queries.append(f"{kw} near {location} site:.co.uk")
+
+    # Web search with location queries
+    for i, query in enumerate(location_queries):
+        if i > 0:
+            await rate_limit(DELAY_BETWEEN_GOOGLE_SEARCHES, "between searches")
+
+        logger.info(f"  Web: '{query}'")
+        companies = await _search_with_retries(query, max_results=8, region=region)
+        for company in companies:
+            company["search_query"] = query
+        all_companies.extend(companies)
+
+    # Maps search — this is the strongest strategy for location-based
+    logger.info(f"  Maps search for {sector_name} in {location}...")
+    for kw in sector_keywords[:4]:
+        maps_query = f"{kw} {location}"
+
+        await rate_limit(DELAY_BETWEEN_GOOGLE_SEARCHES, "Maps search")
+        logger.info(f"  Maps: '{maps_query}'")
+
+        try:
+            ddgs = DDGS()
+            map_results = ddgs.maps(maps_query, max_results=15)
+        except Exception as e:
+            logger.warning(f"    Maps search failed: {e}")
+            continue
+
+        for result in map_results:
+            name = result.get("title", "")
+            url = result.get("url", "") or result.get("website", "")
+            address = result.get("address", "")
+
+            if not name or not url:
+                continue
+
+            domain = urlparse(url).netloc.lower().removeprefix("www.")
+            if domain in SKIP_DOMAINS or any(
+                domain.endswith("." + skip) for skip in SKIP_DOMAINS
+            ):
+                continue
+
+            all_companies.append({
+                "name": name,
+                "url": url,
+                "search_query": f"maps:{maps_query}",
+            })
+            logger.info(f"    Maps: {name} ({address or url})")
+
+    # LinkedIn search for location
+    for kw in sector_keywords[:1]:
+        linkedin_query = f"site:linkedin.com/company {kw} {location}"
+
+        await rate_limit(DELAY_BETWEEN_GOOGLE_SEARCHES, "LinkedIn search")
+        logger.info(f"  LinkedIn: '{linkedin_query}'")
+
+        try:
+            ddgs = DDGS()
+            results = ddgs.text(linkedin_query, region=region, max_results=10)
+        except Exception as e:
+            logger.warning(f"    LinkedIn search failed: {e}")
+            continue
+
+        company_names = []
+        for result in results:
+            li_url = result.get("href", "")
+            title = result.get("title", "")
+            if "linkedin.com/company/" in li_url:
+                name = _extract_linkedin_company_name(title)
+                if name:
+                    company_names.append(name)
+
+        # Resolve LinkedIn names to websites
+        for name in company_names[:5]:
+            await rate_limit(DELAY_BETWEEN_GOOGLE_SEARCHES, "resolving website")
+            try:
+                ddgs = DDGS()
+                results = ddgs.text(f'"{name}" {location} site:.co.uk', region=region, max_results=5)
+            except Exception:
+                continue
+
+            companies = _filter_results(results, 1)
+            if companies:
+                companies[0]["name"] = name
+                companies[0]["search_query"] = f"linkedin:{name} ({location})"
+                all_companies.append(companies[0])
+                logger.info(f"    LinkedIn resolved: {name} -> {companies[0]['url']}")
+
+    unique = deduplicate_urls(all_companies)
+    logger.info(
+        f"  Location discovery complete for {sector_name}: "
+        f"{len(all_companies)} found, {len(unique)} unique"
+    )
+    return unique[:max_results]
+
+
 async def _discover_via_linkedin(
     queries: list[str],
     max_per_query: int,

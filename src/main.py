@@ -1,18 +1,22 @@
 """Lead Hunter - AI-powered lead generation for any business.
 
 Runs the 3-stage lead generation pipeline:
-1. Discovery: DuckDuckGo search for companies
-2. Analysis: browser-use + Gemini visits each website
+1. Discovery: DuckDuckGo search + Google Maps + LinkedIn
+2. Analysis: Crawl4AI / browser-use + Gemini visits each website
 3. Scoring: Gemini scores and generates call prep
 
 Configurable via business profiles — works for condition monitoring,
 IT services, telecoms, or any B2B sales team.
 
 Usage:
-    # Run with a business profile
+    # "I'm going to Glasgow — find me leads"
+    uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --location Glasgow
+    uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --location Montrose --sector "Whisky & Distillery"
+    uv run python -m src.main --profile profiles/it_managed_services.json --location Edinburgh --max-leads 15
+
+    # Run by sector (nationwide)
     uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --sector "Whisky & Distillery"
     uv run python -m src.main --profile profiles/it_managed_services.json --all
-    uv run python -m src.main --profile profiles/telecoms_provider.json --sector "Healthcare & Dental"
 
     # List available profiles and their sectors
     uv run python -m src.main --list-profiles
@@ -21,10 +25,6 @@ Usage:
     # Custom lead generators
     uv run python -m src.main create --profile profiles/it_managed_services.json
     uv run python -m src.main run-generator output/generators/renewables.json
-    uv run python -m src.main list-generators
-
-    # Generate email drafts from previous results
-    uv run python -m src.main export-emails output/leads_whisky_and_distillery_20240101_120000.json --profile profiles/ailsa_condition_monitoring.json
 """
 
 import argparse
@@ -35,7 +35,7 @@ from dotenv import load_dotenv
 
 from .config import MAX_LEADS_PER_RUN
 from .export import export_csv, export_call_sheet, generate_email_draft
-from .generator import LeadGenerator, create_generator_interactive, list_saved_generators
+from .generator import LeadGenerator, create_generator_interactive, list_saved_generators, run_location_pipeline
 from .profile import (
     BusinessProfile,
     load_profile,
@@ -231,10 +231,14 @@ def main():
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Run with a business profile
+  # "I'm going to Glasgow — find me leads"
+  uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --location Glasgow
+  uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --location Montrose --sector "Whisky & Distillery"
+  uv run python -m src.main --profile profiles/it_managed_services.json --location Edinburgh --max-leads 15
+
+  # Run by sector (nationwide)
   uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --sector "Whisky & Distillery"
   uv run python -m src.main --profile profiles/it_managed_services.json --all --max-leads 10
-  uv run python -m src.main --profile profiles/telecoms_provider.json --sector "Healthcare & Dental"
 
   # List profiles and sectors
   uv run python -m src.main --list-profiles
@@ -341,9 +345,16 @@ Examples:
 
     # --- Original flags ---
     parser.add_argument(
+        "--location",
+        type=str,
+        help="City/town to find leads near (e.g. Glasgow, Montrose, Aberdeen). "
+             "Searches all sectors unless --sector is also specified.",
+    )
+    parser.add_argument(
         "--sector",
         type=str,
-        help="Industry sector to search (use --list-sectors to see options)",
+        help="Industry sector to search (use --list-sectors to see options). "
+             "Can be combined with --location to target a specific sector in a city.",
     )
     parser.add_argument(
         "--all",
@@ -420,6 +431,28 @@ Examples:
         for sector_name in sectors:
             config = get_profile_sector_config(profile, sector_name)
             print(f"  - {sector_name} ({len(config.queries)} queries, {len(config.target_keywords)} keywords)")
+        return
+
+    # Handle --location (requires profile)
+    if args.location:
+        profile = _load_profile_or_exit(args)
+
+        # If --sector is also specified, only search that sector in the location
+        sectors = [args.sector] if args.sector else None
+
+        try:
+            asyncio.run(
+                run_location_pipeline(
+                    location=args.location,
+                    profile=profile,
+                    sectors=sectors,
+                    max_leads=args.max_leads,
+                    output_dir=args.output,
+                    min_score=args.min_score,
+                )
+            )
+        except Exception as e:
+            logger.error(f"Location pipeline failed for {args.location}: {e}")
         return
 
     # Handle --sector or --all (requires profile)

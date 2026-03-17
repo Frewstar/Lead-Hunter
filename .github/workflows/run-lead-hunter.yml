@@ -17,15 +17,21 @@ on:
         required: true
         type: choice
         options:
+          - "location"
           - "sector"
           - "all-sectors"
           - "custom-generator"
-        default: "sector"
-      sector:
-        description: "Sector (for 'sector' mode — must exist in your chosen profile)"
+        default: "location"
+      location:
+        description: "City/town (for 'location' mode, e.g. Glasgow, Montrose, Aberdeen)"
         required: false
         type: string
-        default: "Whisky & Distillery"
+        default: "Glasgow"
+      sector:
+        description: "Sector (for 'sector' or 'location' mode — leave blank for all sectors)"
+        required: false
+        type: string
+        default: ""
       max_leads:
         description: "Maximum leads to generate"
         required: false
@@ -75,6 +81,20 @@ jobs:
         run: |
           echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" > .env
           echo "BROWSER_USE_API_KEY=${{ secrets.BROWSER_USE_API_KEY }}" >> .env
+
+      - name: Run Lead Hunter (location)
+        if: inputs.mode == 'location'
+        run: |
+          SECTOR_ARG=""
+          if [ -n "${{ inputs.sector }}" ]; then
+            SECTOR_ARG="--sector \"${{ inputs.sector }}\""
+          fi
+          uv run python -m src.main \
+            --profile "${{ inputs.profile }}" \
+            --location "${{ inputs.location }}" \
+            $SECTOR_ARG \
+            --max-leads ${{ inputs.max_leads }} \
+            --min-score ${{ inputs.min_score }}
 
       - name: Run Lead Hunter (sector)
         if: inputs.mode == 'sector'
