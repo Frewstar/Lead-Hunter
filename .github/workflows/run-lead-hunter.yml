@@ -68,6 +68,9 @@ jobs:
       - name: Install dependencies
         run: uv sync
 
+      - name: Set up Crawl4AI browser
+        run: uv run crawl4ai-setup
+
       - name: Create .env file
         run: |
           echo "GEMINI_API_KEY=${{ secrets.GEMINI_API_KEY }}" > .env

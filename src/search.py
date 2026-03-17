@@ -3,10 +3,12 @@
 Uses the ddgs library which provides a clean API
 for search results. Free, no API key needed, no scraping issues.
 
-Two discovery strategies:
+Three discovery strategies:
 1. Direct website search — finds company .co.uk/.com sites directly
 2. LinkedIn company search — finds real company names via LinkedIn,
    then resolves to their actual websites
+3. Google Maps search — finds local businesses by type and location,
+   extracts website URLs from map listings
 
 Includes retry logic because DuckDuckGo can be flaky —
 the same query sometimes returns results and sometimes returns zero.
@@ -72,13 +74,16 @@ async def discover_companies(
     max_per_query: int = 10,
     region: str = "uk-en",
     use_linkedin: bool = True,
+    use_maps: bool = True,
 ) -> list[dict[str, str]]:
     """Search DuckDuckGo for companies matching the given queries.
 
-    Runs two strategies:
+    Runs three strategies:
     1. Direct website search using the provided queries
-    2. LinkedIn company search (if enabled) — searches for company pages
-       on LinkedIn, extracts company names, then finds their real websites
+    2. LinkedIn company search — finds company pages on LinkedIn,
+       extracts company names, then resolves to real websites
+    3. Google Maps search — finds local businesses with websites
+       from DuckDuckGo Maps results
 
     Retries each query up to 3 times if zero results are returned,
     since DuckDuckGo can intermittently return empty results.
@@ -104,6 +109,11 @@ async def discover_companies(
             queries, max_per_query, region
         )
         all_companies.extend(linkedin_companies)
+
+    # Strategy 3: Google Maps / local business discovery
+    if use_maps:
+        maps_companies = await _discover_via_maps(queries, region)
+        all_companies.extend(maps_companies)
 
     unique = deduplicate_urls(all_companies)
     logger.info(
@@ -182,6 +192,63 @@ async def _discover_via_linkedin(
 
     logger.info(f"  Resolved {len(resolved)} company websites from LinkedIn")
     return resolved
+
+
+async def _discover_via_maps(
+    queries: list[str],
+    region: str,
+) -> list[dict[str, str]]:
+    """Find local businesses via DuckDuckGo Maps search.
+
+    Uses the ddgs maps() method to find businesses by type and location.
+    Extracts company name and website URL from map listings.
+    """
+    logger.info("\n--- Google Maps / local business discovery ---")
+    results_found: list[dict[str, str]] = []
+
+    # Build map-friendly queries from first 2 search queries
+    for query in queries[:2]:
+        # Strip site: operators and other search modifiers for maps
+        clean_query = re.sub(r"site:\S+", "", query).strip()
+        clean_query = re.sub(r'"([^"]+)"', r"\1", clean_query)  # Remove quotes
+
+        if not clean_query:
+            continue
+
+        await rate_limit(DELAY_BETWEEN_GOOGLE_SEARCHES, "Maps search")
+        logger.info(f"Maps search: '{clean_query}'")
+
+        try:
+            ddgs = DDGS()
+            map_results = ddgs.maps(clean_query, max_results=10)
+        except Exception as e:
+            logger.warning(f"  Maps search failed: {e}")
+            continue
+
+        for result in map_results:
+            name = result.get("title", "")
+            url = result.get("url", "") or result.get("website", "")
+            address = result.get("address", "")
+
+            if not name or not url:
+                continue
+
+            # Skip if URL is a social media or directory page
+            domain = urlparse(url).netloc.lower().removeprefix("www.")
+            if domain in SKIP_DOMAINS or any(
+                domain.endswith("." + skip) for skip in SKIP_DOMAINS
+            ):
+                continue
+
+            results_found.append({
+                "name": name,
+                "url": url,
+                "search_query": f"maps:{clean_query}",
+            })
+            logger.info(f"  Maps found: {name} ({address or url})")
+
+    logger.info(f"  Found {len(results_found)} businesses from Maps")
+    return results_found
 
 
 def _extract_linkedin_company_name(title: str) -> str:
