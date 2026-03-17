@@ -20,6 +20,7 @@ from google import genai
 
 from .config import BROWSER_USE_MAX_STEPS
 from .models import CompanyLead, DecisionMaker, EquipmentIntelligence, PainSignal
+from .profile import BusinessProfile, build_analysis_instructions
 from .utils import logger, get_gemini_api_key, truncate_text, generate_lead_id
 from .validate import sanitize_lead_data
 
@@ -61,10 +62,15 @@ def _build_browser_task(
     company_name: str,
     url: str,
     sector: str,
-    equipment_keywords: list[str],
+    keywords: list[str],
+    profile: BusinessProfile,
 ) -> str:
     """Build the browser-use agent task."""
-    keywords = ", ".join(equipment_keywords)
+    keywords_label = profile.analysis.target_keywords_label
+    signals_label = profile.analysis.target_signals_label
+    analysis_instructions = build_analysis_instructions(profile, keywords)
+    signal_types = ", ".join(profile.analysis.signal_types)
+
     return f"""Research the company "{company_name}" by visiting their website at {url}.
 
 STEPS:
@@ -77,9 +83,8 @@ EXTRACT THIS INFORMATION (only what you actually see on the site):
 - Full company name
 - Location (city/town)
 - Phone number and email address
-- Key people: names and job titles (especially maintenance, engineering, operations, or plant managers)
-- Equipment mentioned: specifically look for {keywords}
-- Pain signals: any mention of breakdowns, reliability issues, old equipment, maintenance job postings, production challenges
+- Key people: names and job titles (especially decision makers like managers, directors, owners)
+- {analysis_instructions}
 
 IMPORTANT: Only report information you actually see. Never make up contact details.
 
@@ -92,23 +97,24 @@ When done, output ONLY this JSON (no other text):
   "company_description": "One paragraph summary",
   "employee_count_estimate": "estimate or null",
   "decision_makers": [{{"name": "Name", "job_title": "Title", "email": null, "phone": null}}],
-  "equipment_mentioned": ["list", "of", "equipment"],
+  "equipment_mentioned": ["list", "of", "relevant", "items"],
   "rotating_equipment_likely": true,
   "equipment_evidence": "what you saw on the site",
   "pain_signals": [{{"signal_type": "type", "evidence": "what you saw", "strength": 3}}]
 }}
 
-Pain signal types: breakdown_mention, old_equipment, no_predictive_maintenance, recruiting_maintenance, production_issues, compliance_pressure, energy_waste, reliability_concern
+{signals_label} types: {signal_types}
 
-This is a {sector} company."""
+This is a {sector} company. We are {profile.business_name}, {profile.business_description}."""
 
 
 async def _analyze_with_browser_use(
     name: str,
     url: str,
     sector: str,
-    equipment_keywords: list[str],
+    keywords: list[str],
     search_query: str,
+    profile: BusinessProfile,
 ) -> CompanyLead | None:
     """Analyze using browser-use Cloud (remote browser, no local Chromium)."""
     from browser_use import Agent, Browser
@@ -125,7 +131,7 @@ async def _analyze_with_browser_use(
         cloud_timeout=3,  # minutes
     )
 
-    task = _build_browser_task(name, url, sector, equipment_keywords)
+    task = _build_browser_task(name, url, sector, keywords, profile)
     agent = Agent(task=task, llm=llm, browser=browser)
 
     try:
@@ -206,16 +212,21 @@ def _build_gemini_prompt(
     company_name: str,
     url: str,
     sector: str,
-    equipment_keywords: list[str],
+    keywords: list[str],
     website_text: str,
+    profile: BusinessProfile,
 ) -> str:
     """Build the Gemini prompt to extract lead data from website text."""
-    keywords = ", ".join(equipment_keywords)
+    analysis_instructions = build_analysis_instructions(profile, keywords)
+    signal_types = ", ".join(profile.analysis.signal_types)
+
     return f"""Analyze this company website text and extract structured lead data.
 
 Company: "{company_name}"
 Website: {url}
 Industry sector: {sector}
+
+We are {profile.business_name}, {profile.business_description}.
 
 WEBSITE TEXT:
 {website_text}
@@ -224,9 +235,8 @@ EXTRACT THIS INFORMATION (only what you actually see in the text above):
 - Full company name
 - Location (city/town)
 - Phone number and email address
-- Key people: names and job titles (especially maintenance, engineering, operations, or plant managers)
-- Equipment mentioned: specifically look for {keywords}
-- Pain signals: any mention of breakdowns, reliability issues, old equipment, maintenance job postings, production challenges
+- Key people: names and job titles (especially decision makers like managers, directors, owners)
+- {analysis_instructions}
 
 IMPORTANT: Only report information you actually see in the text. Never make up contact details.
 
@@ -239,21 +249,22 @@ Return ONLY this JSON (no other text):
   "company_description": "One paragraph summary of what they do",
   "employee_count_estimate": "estimate or null",
   "decision_makers": [{{"name": "Name", "job_title": "Title", "email": null, "phone": null}}],
-  "equipment_mentioned": ["list", "of", "equipment"],
+  "equipment_mentioned": ["list", "of", "relevant", "items"],
   "rotating_equipment_likely": true,
   "equipment_evidence": "what you found in the text",
   "pain_signals": [{{"signal_type": "type", "evidence": "what you found", "strength": 3}}]
 }}
 
-Pain signal types: breakdown_mention, old_equipment, no_predictive_maintenance, recruiting_maintenance, production_issues, compliance_pressure, energy_waste, reliability_concern"""
+{profile.analysis.target_signals_label} types: {signal_types}"""
 
 
 async def _analyze_with_http(
     name: str,
     url: str,
     sector: str,
-    equipment_keywords: list[str],
+    keywords: list[str],
     search_query: str,
+    profile: BusinessProfile,
 ) -> CompanyLead | None:
     """Analyze using HTTP scraping + Gemini (no browser needed)."""
     all_text_parts: list[str] = []
@@ -290,7 +301,7 @@ async def _analyze_with_http(
     logger.info(f"  Scraped {len(all_text_parts)} pages, {len(combined_text)} chars total")
 
     try:
-        prompt = _build_gemini_prompt(name, url, sector, equipment_keywords, combined_text)
+        prompt = _build_gemini_prompt(name, url, sector, keywords, combined_text, profile)
         gemini = _get_gemini_client()
 
         response = gemini.models.generate_content(
@@ -307,7 +318,6 @@ async def _analyze_with_http(
 
     extracted = _parse_json_result(response.text)
     if not extracted:
-        # Log first 200 chars of response to help debug parsing issues
         snippet = response.text[:200].replace("\n", " ")
         logger.warning(f"  Could not parse Gemini response for {name}: {snippet}...")
         return None
@@ -323,6 +333,7 @@ async def analyze_company(
     company: dict[str, str],
     sector: str,
     equipment_keywords: list[str],
+    profile: BusinessProfile | None = None,
 ) -> CompanyLead | None:
     """Analyze a company website and extract structured lead data.
 
@@ -337,6 +348,26 @@ async def analyze_company(
         the failure reason is stored in company["_failure_reason"] so the
         caller can include it in the skip record.
     """
+    # If no profile provided, create a minimal default
+    if profile is None:
+        from .profile import BusinessProfile, AnalysisConfig, ScoringDimension, OutreachConfig
+        profile = BusinessProfile(
+            business_name="Lead Hunter",
+            business_description="a business development tool",
+            scoring=[
+                ScoringDimension(name="equipment_score", label="Relevance", weight=0.40,
+                                 rubric="5=highly relevant, 1=not relevant"),
+                ScoringDimension(name="pain_score", label="Need", weight=0.35,
+                                 rubric="5=urgent need, 1=no need"),
+                ScoringDimension(name="accessibility_score", label="Accessibility", weight=0.25,
+                                 rubric="5=easy to reach, 1=no contacts"),
+            ],
+            analysis=AnalysisConfig(
+                what_to_look_for="Relevant products/services: look for {keywords}",
+                signal_types=["need_detected", "growth_signal", "pain_point"],
+            ),
+        )
+
     name = company["name"]
     url = company["url"]
     search_query = company.get("search_query", "")
@@ -347,12 +378,12 @@ async def analyze_company(
         if _has_browser_use_cloud():
             logger.info(f"  Using browser-use Cloud")
             lead = await _analyze_with_browser_use(
-                name, url, sector, equipment_keywords, search_query
+                name, url, sector, equipment_keywords, search_query, profile
             )
         else:
             logger.info(f"  Using HTTP scraping + Gemini")
             lead = await _analyze_with_http(
-                name, url, sector, equipment_keywords, search_query
+                name, url, sector, equipment_keywords, search_query, profile
             )
 
         if lead:

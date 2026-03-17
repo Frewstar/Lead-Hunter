@@ -1,0 +1,141 @@
+{
+  "business_name": "Your Telecoms Company",
+  "business_description": "A business telecommunications provider offering phone systems, connectivity, and unified communications solutions",
+  "services": [
+    "VoIP phone systems",
+    "hosted PBX",
+    "SIP trunking",
+    "business broadband",
+    "leased lines",
+    "Microsoft Teams calling",
+    "mobile fleet management",
+    "unified communications"
+  ],
+  "target_region": "Scotland",
+
+  "search_configs": [
+    {
+      "sector": "Professional Services",
+      "queries": [
+        "accounting firm Scotland site:.co.uk",
+        "law firm Scotland about us site:.co.uk",
+        "recruitment agency Scotland site:.co.uk",
+        "estate agent Scotland about us"
+      ],
+      "target_keywords": [
+        "phone", "telephone", "call", "contact centre", "reception",
+        "Teams", "remote working", "hybrid working", "VoIP"
+      ]
+    },
+    {
+      "sector": "Construction & Property",
+      "queries": [
+        "construction company Scotland site:.co.uk",
+        "property management company Scotland about",
+        "building contractor Scotland contact"
+      ],
+      "target_keywords": [
+        "site office", "mobile", "phone system", "radio",
+        "remote sites", "project office", "multi-site"
+      ]
+    },
+    {
+      "sector": "Healthcare & Dental",
+      "queries": [
+        "dental practice Scotland site:.co.uk",
+        "care home group Scotland about us",
+        "private clinic Scotland site:.co.uk",
+        "GP surgery Scotland contact"
+      ],
+      "target_keywords": [
+        "phone system", "appointments", "reception", "call handling",
+        "patient calls", "out of hours", "multi-site"
+      ]
+    },
+    {
+      "sector": "Retail & Hospitality",
+      "queries": [
+        "hotel Scotland about us site:.co.uk",
+        "restaurant group Scotland site:.co.uk",
+        "retail company Scotland about us",
+        "car dealership Scotland contact"
+      ],
+      "target_keywords": [
+        "booking line", "reservations", "phone", "broadband",
+        "Wi-Fi", "EPOS", "multi-branch", "contact number"
+      ]
+    },
+    {
+      "sector": "Manufacturing & Logistics",
+      "queries": [
+        "manufacturing company Scotland about us site:.co.uk",
+        "logistics company Scotland contact",
+        "warehouse company Scotland site:.co.uk",
+        "distribution company Scotland about"
+      ],
+      "target_keywords": [
+        "warehouse phone", "dispatch", "fleet", "mobile workers",
+        "site phone", "broadband", "connectivity"
+      ]
+    },
+    {
+      "sector": "Education & Training",
+      "queries": [
+        "private school Scotland site:.co.uk",
+        "training company Scotland about us",
+        "nursery group Scotland site:.co.uk"
+      ],
+      "target_keywords": [
+        "phone system", "reception", "parent communication",
+        "Teams", "remote learning", "broadband", "multi-campus"
+      ]
+    }
+  ],
+
+  "scoring": [
+    {
+      "name": "equipment_score",
+      "label": "Telecoms Need",
+      "weight": 0.35,
+      "rubric": "5 = Website mentions phone systems, call centres, multiple phone lines, or high call volumes\n4 = Multi-site business, reception-heavy, or customer-facing with high call demand\n3 = Standard business with phones (10+ employees, office-based)\n2 = Small business, basic phone needs\n1 = Very small, mainly online/email based business"
+    },
+    {
+      "name": "pain_score",
+      "label": "Telecoms Pain",
+      "weight": 0.40,
+      "rubric": "5 = Mentions old phone system, poor connectivity, expanding to new sites, or actively looking for telecoms solutions\n4 = Multiple locations, hybrid/remote workers needing connectivity, growing team\n3 = Signs of growth (new offices, hiring), or industry with high call volumes\n2 = Established business, may be on legacy contracts due for renewal\n1 = No telecoms pain signals detected"
+    },
+    {
+      "name": "accessibility_score",
+      "label": "Accessibility",
+      "weight": 0.25,
+      "rubric": "5 = Named office manager, IT manager, or operations director with email/phone\n4 = Named relevant contact (MD, finance director, facilities manager)\n3 = General company phone/email found\n2 = Only general info@ or reception contact\n1 = No contact information found"
+    }
+  ],
+
+  "analysis": {
+    "target_keywords_label": "Telecoms infrastructure",
+    "target_signals_label": "Telecoms pain signals",
+    "what_to_look_for": "Telecoms infrastructure: specifically look for {keywords}\nTelecoms pain signals: mentions of phone systems, call handling, broadband issues, multiple locations needing connectivity, remote/hybrid working, growing teams, new office openings, high call volumes",
+    "signal_types": [
+      "old_phone_system",
+      "poor_connectivity",
+      "multi_site",
+      "rapid_growth",
+      "remote_hybrid_working",
+      "high_call_volume",
+      "new_office",
+      "legacy_contract"
+    ]
+  },
+
+  "outreach": {
+    "email_subject_template": "Phone systems and connectivity for {company_name}",
+    "services_summary": "VoIP phone systems, hosted PBX, business broadband, and Microsoft Teams calling",
+    "sign_off_name": "[Your Name]",
+    "sign_off_company": "[Your Telecoms Company]",
+    "sign_off_phone": "[Phone]",
+    "sign_off_email": "[Email]",
+    "default_value_prop": "We help businesses like yours modernise their phone systems and connectivity — cutting costs, improving reliability, and enabling flexible working with cloud-based communications."
+  }
+}

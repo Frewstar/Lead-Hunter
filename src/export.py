@@ -162,7 +162,7 @@ def export_call_sheet(run: SearchRun, output_dir: str = "output", min_score: int
     return str(filepath)
 
 
-def generate_email_draft(lead: CompanyLead) -> str:
+def generate_email_draft(lead: CompanyLead, profile=None) -> str:
     """Generate a cold email draft for a specific lead.
 
     Uses the AI-generated value proposition and opening line
@@ -170,6 +170,7 @@ def generate_email_draft(lead: CompanyLead) -> str:
 
     Args:
         lead: A scored CompanyLead.
+        profile: Optional BusinessProfile for customised templates.
 
     Returns:
         Formatted email draft as a string.
@@ -181,35 +182,52 @@ def generate_email_draft(lead: CompanyLead) -> str:
             contact_name = first.name.split()[0]  # First name only
 
     company = lead.company_name
-    value_prop = lead.suggested_value_prop or (
-        "We specialise in condition monitoring and predictive maintenance "
-        "services that help companies like yours reduce unplanned downtime "
-        "and extend equipment life."
-    )
+
+    # Use profile settings or sensible defaults
+    if profile:
+        outreach = profile.outreach
+        subject = outreach.email_subject_template.replace("{company_name}", company)
+        default_vp = outreach.default_value_prop
+        services = outreach.services_summary
+        sign_name = outreach.sign_off_name
+        sign_company = outreach.sign_off_company
+        sign_phone = outreach.sign_off_phone
+        sign_email = outreach.sign_off_email
+        biz_name = profile.business_name
+    else:
+        subject = f"Improving operations at {company}"
+        default_vp = "We help companies like yours improve operations and reduce costs."
+        services = "our specialist services"
+        sign_name = "[Your Name]"
+        sign_company = "[Your Company]"
+        sign_phone = "[Phone]"
+        sign_email = "[Email]"
+        biz_name = "our company"
+
+    value_prop = lead.suggested_value_prop or default_vp
 
     equipment_line = ""
     if lead.equipment.equipment_mentioned:
         equip = ", ".join(lead.equipment.equipment_mentioned[:3])
         equipment_line = (
-            f"\nI noticed you operate {equip} — these are exactly the types of "
-            f"assets where our vibration analysis and thermography services "
-            f"deliver the strongest ROI.\n"
+            f"\nI noticed you use {equip} — these are exactly the areas "
+            f"where our {services} deliver the strongest results.\n"
         )
 
-    email = f"""Subject: Reducing unplanned downtime at {company}
+    email = f"""Subject: {subject}
 
 Hi {contact_name},
 
 {value_prop}
 {equipment_line}
-We work with companies across Scotland in the {lead.industry_sector} sector, helping them move from reactive to predictive maintenance. Our services include vibration analysis, thermography, oil analysis, and laser alignment.
+We work with companies across {lead.industry_sector}, helping them get better results. Our services include {services}.
 
-Would you be open to a brief call this week to discuss how we could help {company} improve equipment reliability?
+Would you be open to a brief call this week to discuss how {biz_name} could help {company}?
 
 Best regards,
-[Your Name]
-Ailsa Reliability Solutions
-[Phone]
-[Email]"""
+{sign_name}
+{sign_company}
+{sign_phone}
+{sign_email}"""
 
     return email

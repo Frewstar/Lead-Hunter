@@ -3,6 +3,15 @@ name: Run Lead Hunter
 on:
   workflow_dispatch:
     inputs:
+      profile:
+        description: "Business profile"
+        required: true
+        type: choice
+        options:
+          - "profiles/ailsa_condition_monitoring.json"
+          - "profiles/it_managed_services.json"
+          - "profiles/telecoms_provider.json"
+        default: "profiles/ailsa_condition_monitoring.json"
       mode:
         description: "Run mode"
         required: true
@@ -13,20 +22,9 @@ on:
           - "custom-generator"
         default: "sector"
       sector:
-        description: "Sector (for 'sector' mode)"
+        description: "Sector (for 'sector' mode — must exist in your chosen profile)"
         required: false
-        type: choice
-        options:
-          - "Whisky & Distillery"
-          - "Food & Beverage"
-          - "Oil & Gas"
-          - "Pharmaceutical"
-          - "Paper & Pulp"
-          - "Power Generation"
-          - "Water Treatment"
-          - "Chemical Processing"
-          - "Manufacturing"
-          - "Timber & Sawmills"
+        type: string
         default: "Whisky & Distillery"
       max_leads:
         description: "Maximum leads to generate"
@@ -79,6 +77,7 @@ jobs:
         if: inputs.mode == 'sector'
         run: |
           uv run python -m src.main \
+            --profile "${{ inputs.profile }}" \
             --sector "${{ inputs.sector }}" \
             --max-leads ${{ inputs.max_leads }} \
             --min-score ${{ inputs.min_score }}
@@ -87,6 +86,7 @@ jobs:
         if: inputs.mode == 'all-sectors'
         run: |
           uv run python -m src.main \
+            --profile "${{ inputs.profile }}" \
             --all \
             --max-leads ${{ inputs.max_leads }} \
             --min-score ${{ inputs.min_score }}
@@ -95,6 +95,7 @@ jobs:
         if: inputs.mode == 'custom-generator'
         run: |
           uv run python -m src.main run-generator \
+            --profile "${{ inputs.profile }}" \
             "${{ inputs.generator_file }}" \
             --max-leads ${{ inputs.max_leads }} \
             --min-score ${{ inputs.min_score }}

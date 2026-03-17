@@ -1,88 +1,106 @@
-"""Ailsa Lead Hunter - CLI orchestrator.
+"""Lead Hunter - AI-powered lead generation for any business.
 
 Runs the 3-stage lead generation pipeline:
 1. Discovery: DuckDuckGo search for companies
 2. Analysis: browser-use + Gemini visits each website
 3. Scoring: Gemini scores and generates call prep
 
+Configurable via business profiles — works for condition monitoring,
+IT services, telecoms, or any B2B sales team.
+
 Usage:
-    # Run a built-in sector
-    uv run python -m src.main --sector "Whisky & Distillery"
-    uv run python -m src.main --sector "Food & Beverage" --max-leads 10
-    uv run python -m src.main --all
-    uv run python -m src.main --list-sectors
+    # Run with a business profile
+    uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --sector "Whisky & Distillery"
+    uv run python -m src.main --profile profiles/it_managed_services.json --all
+    uv run python -m src.main --profile profiles/telecoms_provider.json --sector "Healthcare & Dental"
 
-    # Create a custom lead generator
-    uv run python -m src.main create
-    uv run python -m src.main create --name "Renewables" --queries "wind farm Scotland" "solar farm Scotland"
+    # List available profiles and their sectors
+    uv run python -m src.main --list-profiles
+    uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --list-sectors
 
-    # Run a saved generator
+    # Custom lead generators
+    uv run python -m src.main create --profile profiles/it_managed_services.json
     uv run python -m src.main run-generator output/generators/renewables.json
-
-    # List saved generators
     uv run python -m src.main list-generators
+
+    # Generate email drafts from previous results
+    uv run python -m src.main export-emails output/leads_whisky_and_distillery_20240101_120000.json --profile profiles/ailsa_condition_monitoring.json
 """
 
 import argparse
 import asyncio
-import uuid
-from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
 
-from .config import (
-    SEARCH_CONFIGS,
-    DELAY_BETWEEN_SITE_VISITS,
-    MAX_LEADS_PER_RUN,
-    get_sector_config,
-    get_all_sectors,
-)
+from .config import MAX_LEADS_PER_RUN
 from .export import export_csv, export_call_sheet, generate_email_draft
 from .generator import LeadGenerator, create_generator_interactive, list_saved_generators
-from .models import SearchRun
-from .search import discover_companies
-from .analyze import analyze_company
-from .score import score_lead
-from .utils import logger, rate_limit, save_results, load_results
+from .profile import (
+    BusinessProfile,
+    load_profile,
+    list_profiles,
+    get_profile_sector_config,
+    get_profile_sectors,
+)
+from .utils import logger, load_results
+
+
+def _load_profile_or_exit(args) -> BusinessProfile:
+    """Load the profile from args, or exit with an error."""
+    if not args.profile:
+        print("Error: --profile is required. Specify a business profile JSON file.")
+        print("\nAvailable profiles:")
+        for p in list_profiles():
+            print(f"  --profile {p['filepath']}  ({p['name']})")
+        if not list_profiles():
+            print("  No profiles found in profiles/ directory.")
+            print("  See profiles/ for examples.")
+        raise SystemExit(1)
+
+    try:
+        return load_profile(args.profile)
+    except FileNotFoundError:
+        print(f"Error: Profile not found: {args.profile}")
+        raise SystemExit(1)
 
 
 async def run_pipeline(
     sector: str,
+    profile: BusinessProfile,
     max_leads: int = MAX_LEADS_PER_RUN,
     output_dir: str = "output",
     min_score: int = 1,
-) -> SearchRun:
-    """Run the full lead generation pipeline for a sector.
-
-    Args:
-        sector: Industry sector name (must match config)
-        max_leads: Maximum leads to generate
-        output_dir: Directory for JSON output
-        min_score: Minimum score for call sheet export
-
-    Returns:
-        SearchRun with all leads
-    """
-    config = get_sector_config(sector)
+):
+    """Run the full lead generation pipeline for a sector using a profile."""
+    config = get_profile_sector_config(profile, sector)
     if not config:
+        available = ", ".join(get_profile_sectors(profile))
         raise ValueError(
             f"Unknown sector: '{sector}'. "
-            f"Available: {', '.join(get_all_sectors())}"
+            f"Available in this profile: {available}"
         )
 
     gen = LeadGenerator(
-        name=sector,
-        queries=config["queries"],
-        equipment_keywords=config["equipment_keywords"],
+        name=config.sector,
+        queries=config.queries,
+        equipment_keywords=config.target_keywords,
+        region=profile.target_region,
+        profile=profile,
     )
     return await gen.run(max_leads=max_leads, output_dir=output_dir, min_score=min_score)
 
 
 def _cmd_create(args) -> None:
     """Handle the 'create' subcommand."""
+    profile = None
+    if args.profile:
+        try:
+            profile = load_profile(args.profile)
+        except FileNotFoundError:
+            print(f"Warning: Profile not found: {args.profile}")
+
     if args.name and args.queries:
-        # Non-interactive creation
         keywords = []
         if args.keywords:
             keywords = [kw.strip() for kw in args.keywords.split(",") if kw.strip()]
@@ -93,9 +111,10 @@ def _cmd_create(args) -> None:
             equipment_keywords=keywords,
             description=args.description or "",
             region=args.region or "Scotland",
+            profile=profile,
+            profile_path=args.profile,
         )
 
-        # Save the generator config
         safe_name = args.name.replace(" ", "_").replace("&", "and").lower()
         save_dir = args.save_dir or "output/generators"
         save_path = f"{save_dir}/{safe_name}.json"
@@ -108,8 +127,7 @@ def _cmd_create(args) -> None:
             print("\nRunning generator...")
             asyncio.run(gen.run(max_leads=args.max_leads, output_dir=args.output))
     else:
-        # Interactive creation
-        gen = create_generator_interactive()
+        gen = create_generator_interactive(profile=profile)
 
         if args.run:
             print("\nRunning generator...")
@@ -123,7 +141,14 @@ def _cmd_run_generator(args) -> None:
         print(f"Error: Config file not found: {filepath}")
         return
 
-    gen = LeadGenerator.load(filepath)
+    profile = None
+    if args.profile:
+        try:
+            profile = load_profile(args.profile)
+        except FileNotFoundError:
+            print(f"Warning: Profile not found: {args.profile}")
+
+    gen = LeadGenerator.load(filepath, profile=profile)
     print(f"Loaded generator: {gen}")
     asyncio.run(gen.run(
         max_leads=args.max_leads,
@@ -138,6 +163,13 @@ def _cmd_export_emails(args) -> None:
     if not Path(filepath).exists():
         print(f"Error: Results file not found: {filepath}")
         return
+
+    profile = None
+    if args.profile:
+        try:
+            profile = load_profile(args.profile)
+        except FileNotFoundError:
+            print(f"Warning: Profile not found: {args.profile}")
 
     run = load_results(filepath)
     min_score = args.min_score
@@ -158,7 +190,7 @@ def _cmd_export_emails(args) -> None:
             f.write(f"{'=' * 70}\n")
             f.write(f"EMAIL #{i} — {lead.company_name} (Score: {lead.score.overall_score}/5)\n")
             f.write(f"{'=' * 70}\n\n")
-            f.write(generate_email_draft(lead))
+            f.write(generate_email_draft(lead, profile=profile))
             f.write("\n\n")
 
     print(f"Generated {len(qualified)} email drafts -> {email_file}")
@@ -181,7 +213,8 @@ def _cmd_list_generators(args) -> None:
         keywords_count = len(g.get("equipment_keywords", []))
         desc = g.get("description", "")
         desc_str = f" — {desc}" if desc else ""
-        print(f"  {g['name']}{desc_str}")
+        profile_str = f" [profile: {g['profile_path']}]" if g.get("profile_path") else ""
+        print(f"  {g['name']}{desc_str}{profile_str}")
         print(f"    Queries: {queries_count} | Keywords: {keywords_count}")
         print(f"    File: {g['_filepath']}")
         print()
@@ -194,29 +227,40 @@ def main():
     load_dotenv(env_path)
 
     parser = argparse.ArgumentParser(
-        description="Ailsa Lead Hunter - AI-powered lead generation",
+        description="Lead Hunter - AI-powered lead generation for any business",
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 Examples:
-  # Built-in sectors
-  uv run python -m src.main --sector "Whisky & Distillery"
-  uv run python -m src.main --all
+  # Run with a business profile
+  uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --sector "Whisky & Distillery"
+  uv run python -m src.main --profile profiles/it_managed_services.json --all --max-leads 10
+  uv run python -m src.main --profile profiles/telecoms_provider.json --sector "Healthcare & Dental"
+
+  # List profiles and sectors
+  uv run python -m src.main --list-profiles
+  uv run python -m src.main --profile profiles/ailsa_condition_monitoring.json --list-sectors
 
   # Custom lead generators
-  uv run python -m src.main create
-  uv run python -m src.main create --name "Renewables" --queries "wind farm Scotland" --keywords "turbine,inverter" --run
+  uv run python -m src.main create --profile profiles/it_managed_services.json
   uv run python -m src.main run-generator output/generators/renewables.json
-  uv run python -m src.main list-generators
         """,
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Commands")
+
+    # --- Global --profile argument ---
+    parser.add_argument(
+        "--profile",
+        type=str,
+        help="Path to a business profile JSON file (e.g. profiles/ailsa_condition_monitoring.json)",
+    )
 
     # --- 'create' subcommand ---
     create_parser = subparsers.add_parser(
         "create",
         help="Create a new custom lead generator",
     )
+    create_parser.add_argument("--profile", type=str, help="Business profile JSON file")
     create_parser.add_argument(
         "--name", type=str, help="Generator name (required for non-interactive mode)"
     )
@@ -224,7 +268,7 @@ Examples:
         "--queries", nargs="+", help="Search queries (required for non-interactive mode)"
     )
     create_parser.add_argument(
-        "--keywords", type=str, help="Comma-separated equipment keywords"
+        "--keywords", type=str, help="Comma-separated target keywords"
     )
     create_parser.add_argument(
         "--description", type=str, help="Description of the generator"
@@ -252,6 +296,7 @@ Examples:
         "run-generator",
         help="Run a saved lead generator config",
     )
+    run_gen_parser.add_argument("--profile", type=str, help="Business profile JSON file")
     run_gen_parser.add_argument(
         "config_file", type=str, help="Path to the generator JSON config file"
     )
@@ -272,6 +317,7 @@ Examples:
         "export-emails",
         help="Generate cold email drafts from a previous run's results",
     )
+    email_parser.add_argument("--profile", type=str, help="Business profile JSON file")
     email_parser.add_argument(
         "results_file", type=str, help="Path to a leads JSON results file"
     )
@@ -293,7 +339,7 @@ Examples:
         help="Directory to scan (default: output/generators/)"
     )
 
-    # --- Original flags (backwards compatible) ---
+    # --- Original flags ---
     parser.add_argument(
         "--sector",
         type=str,
@@ -302,7 +348,7 @@ Examples:
     parser.add_argument(
         "--all",
         action="store_true",
-        help="Run all built-in sectors",
+        help="Run all sectors in the profile",
     )
     parser.add_argument(
         "--max-leads",
@@ -326,7 +372,12 @@ Examples:
     parser.add_argument(
         "--list-sectors",
         action="store_true",
-        help="List available built-in sectors and exit",
+        help="List available sectors for the loaded profile",
+    )
+    parser.add_argument(
+        "--list-profiles",
+        action="store_true",
+        help="List available business profiles",
     )
 
     args = parser.parse_args()
@@ -345,35 +396,58 @@ Examples:
         _cmd_export_emails(args)
         return
 
-    # Handle original flag-based interface
+    # Handle --list-profiles
+    if args.list_profiles:
+        profiles = list_profiles()
+        if not profiles:
+            print("No profiles found in profiles/ directory.")
+            return
+        print("\nAvailable business profiles:")
+        print("-" * 60)
+        for p in profiles:
+            print(f"  {p['name']}")
+            print(f"    {p['description']}")
+            print(f"    Sectors: {p['sectors']}")
+            print(f"    File: {p['filepath']}")
+            print()
+        return
+
+    # Handle --list-sectors (requires profile)
     if args.list_sectors:
-        print("Available built-in sectors:")
-        for sector in get_all_sectors():
-            config = get_sector_config(sector)
-            print(f"  - {sector} ({len(config['queries'])} search queries)")
+        profile = _load_profile_or_exit(args)
+        sectors = get_profile_sectors(profile)
+        print(f"\nSectors in {profile.business_name} profile:")
+        for sector_name in sectors:
+            config = get_profile_sector_config(profile, sector_name)
+            print(f"  - {sector_name} ({len(config.queries)} queries, {len(config.target_keywords)} keywords)")
         return
 
-    if args.all:
-        sectors = get_all_sectors()
-    elif args.sector:
-        sectors = [args.sector]
-    else:
-        parser.print_help()
-        return
+    # Handle --sector or --all (requires profile)
+    if args.all or args.sector:
+        profile = _load_profile_or_exit(args)
 
-    for sector in sectors:
-        try:
-            asyncio.run(
-                run_pipeline(
-                    sector=sector,
-                    max_leads=args.max_leads,
-                    output_dir=args.output,
-                    min_score=args.min_score,
+        if args.all:
+            sectors = get_profile_sectors(profile)
+        else:
+            sectors = [args.sector]
+
+        for sector in sectors:
+            try:
+                asyncio.run(
+                    run_pipeline(
+                        sector=sector,
+                        profile=profile,
+                        max_leads=args.max_leads,
+                        output_dir=args.output,
+                        min_score=args.min_score,
+                    )
                 )
-            )
-        except Exception as e:
-            logger.error(f"Pipeline failed for {sector}: {e}")
-            continue
+            except Exception as e:
+                logger.error(f"Pipeline failed for {sector}: {e}")
+                continue
+        return
+
+    parser.print_help()
 
 
 if __name__ == "__main__":

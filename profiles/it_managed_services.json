@@ -1,0 +1,140 @@
+{
+  "business_name": "Your IT Company",
+  "business_description": "A managed IT services provider helping businesses with technology infrastructure, cybersecurity, and cloud solutions",
+  "services": [
+    "managed IT support",
+    "cybersecurity",
+    "cloud migration",
+    "Microsoft 365 management",
+    "network infrastructure",
+    "backup and disaster recovery",
+    "IT strategy consulting"
+  ],
+  "target_region": "Scotland",
+
+  "search_configs": [
+    {
+      "sector": "Professional Services",
+      "queries": [
+        "accounting firm Scotland site:.co.uk",
+        "law firm Scotland about us site:.co.uk",
+        "architecture practice Scotland contact",
+        "consulting company Scotland site:.co.uk"
+      ],
+      "target_keywords": [
+        "server", "network", "cloud", "Microsoft 365", "Office 365",
+        "remote working", "data", "IT", "digital", "software"
+      ]
+    },
+    {
+      "sector": "Construction & Trades",
+      "queries": [
+        "construction company Scotland about us site:.co.uk",
+        "building contractor Scotland contact",
+        "civil engineering company Scotland site:.co.uk",
+        "property developer Scotland about"
+      ],
+      "target_keywords": [
+        "project management software", "CAD", "BIM", "cloud",
+        "remote access", "mobile workforce", "server", "data"
+      ]
+    },
+    {
+      "sector": "Healthcare & Care Homes",
+      "queries": [
+        "care home company Scotland site:.co.uk",
+        "private healthcare Scotland about us",
+        "dental practice group Scotland site:.co.uk",
+        "veterinary practice Scotland contact"
+      ],
+      "target_keywords": [
+        "patient records", "electronic health records", "compliance",
+        "GDPR", "data protection", "network", "server", "backup"
+      ]
+    },
+    {
+      "sector": "Retail & Hospitality",
+      "queries": [
+        "hotel group Scotland about us site:.co.uk",
+        "restaurant group Scotland site:.co.uk",
+        "retail chain Scotland about us",
+        "leisure company Scotland contact"
+      ],
+      "target_keywords": [
+        "EPOS", "point of sale", "booking system", "Wi-Fi",
+        "network", "cloud", "PCI compliance", "CCTV"
+      ]
+    },
+    {
+      "sector": "Manufacturing & Engineering",
+      "queries": [
+        "manufacturing company Scotland about us site:.co.uk",
+        "engineering company Scotland contact",
+        "production facility Scotland site:.co.uk"
+      ],
+      "target_keywords": [
+        "ERP", "CAD", "server", "network", "SCADA",
+        "OT security", "backup", "remote access"
+      ]
+    },
+    {
+      "sector": "Education & Training",
+      "queries": [
+        "private school Scotland site:.co.uk",
+        "training provider Scotland about us",
+        "college Scotland contact site:.ac.uk"
+      ],
+      "target_keywords": [
+        "network", "Wi-Fi", "cloud", "Microsoft Teams",
+        "remote learning", "server", "Chromebook", "safeguarding"
+      ]
+    }
+  ],
+
+  "scoring": [
+    {
+      "name": "equipment_score",
+      "label": "Technology",
+      "weight": 0.35,
+      "rubric": "5 = Website mentions specific IT infrastructure (servers, networks, cloud platforms, ERP systems)\n4 = Industry strongly implies IT dependency (healthcare records, financial systems, multi-site)\n3 = General business likely using IT (office-based, 10+ employees)\n2 = Small business, basic IT needs likely\n1 = Very small or sole trader, minimal IT"
+    },
+    {
+      "name": "pain_score",
+      "label": "IT Pain",
+      "weight": 0.40,
+      "rubric": "5 = Explicit mention of IT issues, security breaches, compliance struggles, or looking for IT support\n4 = Job postings for IT staff (sign they need help), mentions of rapid growth or new offices\n3 = Multiple locations, remote workers, or compliance requirements (GDPR, PCI, Cyber Essentials)\n2 = Growing business, likely outgrowing current IT setup\n1 = No IT pain signals detected"
+    },
+    {
+      "name": "accessibility_score",
+      "label": "Accessibility",
+      "weight": 0.25,
+      "rubric": "5 = Named IT manager, operations director, or office manager with email/phone\n4 = Named relevant contact (MD, finance director, practice manager)\n3 = General company phone/email found\n2 = Only general info@ or reception contact\n1 = No contact information found"
+    }
+  ],
+
+  "analysis": {
+    "target_keywords_label": "Technology",
+    "target_signals_label": "IT pain signals",
+    "what_to_look_for": "Technology mentioned: specifically look for {keywords}\nIT pain signals: mentions of IT issues, security concerns, compliance requirements (GDPR, Cyber Essentials), rapid growth, new offices, remote working challenges, outdated systems, IT job postings",
+    "signal_types": [
+      "it_issues_mentioned",
+      "security_concern",
+      "compliance_requirement",
+      "rapid_growth",
+      "multi_site",
+      "recruiting_it_staff",
+      "outdated_systems",
+      "remote_working"
+    ]
+  },
+
+  "outreach": {
+    "email_subject_template": "IT support for {company_name}",
+    "services_summary": "managed IT support, cybersecurity, cloud migration, and Microsoft 365 management",
+    "sign_off_name": "[Your Name]",
+    "sign_off_company": "[Your IT Company]",
+    "sign_off_phone": "[Phone]",
+    "sign_off_email": "[Email]",
+    "default_value_prop": "We provide proactive managed IT support that keeps your systems running smoothly, your data secure, and your team productive — so you can focus on running your business."
+  }
+}

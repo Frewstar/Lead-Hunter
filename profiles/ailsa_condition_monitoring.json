@@ -1,0 +1,192 @@
+{
+  "business_name": "Ailsa Reliability Solutions",
+  "business_description": "A condition monitoring and asset reliability services company based in Scotland",
+  "services": [
+    "vibration analysis",
+    "thermography",
+    "oil analysis",
+    "motor current signature analysis (MCSA)",
+    "laser alignment",
+    "predictive maintenance consulting"
+  ],
+  "target_region": "Scotland",
+
+  "search_configs": [
+    {
+      "sector": "Whisky & Distillery",
+      "queries": [
+        "scotch whisky distillery company site:.com",
+        "scotch whisky distillery company site:.co.uk",
+        "independent whisky distillery Scotland about us",
+        "grain distillery Scotland contact",
+        "new whisky distillery Scotland operations",
+        "craft distillery Scotland"
+      ],
+      "target_keywords": [
+        "mash tun", "still", "pump", "compressor", "cooling",
+        "bottling line", "conveyor", "motor", "fan", "boiler"
+      ]
+    },
+    {
+      "sector": "Food & Beverage",
+      "queries": [
+        "food manufacturing company Scotland about us",
+        "beverage production company Scotland contact",
+        "dairy processing company Scotland site:.co.uk",
+        "fish processing company Scotland site:.co.uk",
+        "meat processing plant Scotland about us",
+        "craft brewery Scotland contact"
+      ],
+      "target_keywords": [
+        "production line", "conveyor", "refrigeration", "compressor",
+        "pump", "mixer", "agitator", "packaging"
+      ]
+    },
+    {
+      "sector": "Oil & Gas",
+      "queries": [
+        "oil gas operator company Aberdeen Scotland about",
+        "petroleum refinery Scotland site:.co.uk",
+        "gas processing plant Scotland contact",
+        "offshore oil company Aberdeen site:.com"
+      ],
+      "target_keywords": [
+        "pump", "compressor", "turbine", "motor", "gearbox",
+        "valve", "separator", "heat exchanger"
+      ]
+    },
+    {
+      "sector": "Pharmaceutical",
+      "queries": [
+        "pharmaceutical manufacturing company Scotland about us",
+        "pharma production facility Scotland site:.co.uk",
+        "biotech manufacturing Scotland contact",
+        "pharmaceutical company Scotland site:.com"
+      ],
+      "target_keywords": [
+        "HVAC", "cleanroom", "compressor", "pump", "chiller",
+        "air handling unit", "centrifuge"
+      ]
+    },
+    {
+      "sector": "Paper & Pulp",
+      "queries": [
+        "paper mill company Scotland about us",
+        "pulp manufacturing company Scotland site:.co.uk",
+        "tissue manufacturing Scotland contact"
+      ],
+      "target_keywords": [
+        "paper machine", "dryer", "fan", "pump", "conveyor",
+        "motor", "gearbox", "roller"
+      ]
+    },
+    {
+      "sector": "Power Generation",
+      "queries": [
+        "power station company Scotland about",
+        "biomass power plant Scotland site:.co.uk",
+        "combined heat power CHP company Scotland",
+        "energy from waste company Scotland contact"
+      ],
+      "target_keywords": [
+        "turbine", "generator", "pump", "fan", "compressor",
+        "motor", "boiler feed pump", "cooling tower"
+      ]
+    },
+    {
+      "sector": "Water Treatment",
+      "queries": [
+        "water treatment company Scotland about us",
+        "wastewater treatment company Scotland site:.co.uk",
+        "water utility company Scotland contact"
+      ],
+      "target_keywords": [
+        "pump", "blower", "aerator", "motor", "gearbox",
+        "mixer", "compressor", "centrifuge"
+      ]
+    },
+    {
+      "sector": "Chemical Processing",
+      "queries": [
+        "chemical manufacturing company Scotland about us",
+        "chemical plant company Scotland site:.co.uk",
+        "petrochemical company Scotland contact"
+      ],
+      "target_keywords": [
+        "reactor", "pump", "compressor", "agitator", "motor",
+        "heat exchanger", "centrifuge", "fan"
+      ]
+    },
+    {
+      "sector": "Manufacturing",
+      "queries": [
+        "manufacturing company Scotland about us",
+        "engineering manufacturing company Scotland site:.co.uk",
+        "production facility company Scotland contact"
+      ],
+      "target_keywords": [
+        "CNC", "motor", "pump", "compressor", "conveyor",
+        "fan", "gearbox", "hydraulic"
+      ]
+    },
+    {
+      "sector": "Timber & Sawmills",
+      "queries": [
+        "sawmill company Scotland about us",
+        "timber processing company Scotland site:.co.uk",
+        "sawmill Scotland contact"
+      ],
+      "target_keywords": [
+        "saw", "conveyor", "motor", "fan", "dust extraction",
+        "hydraulic", "gearbox"
+      ]
+    }
+  ],
+
+  "scoring": [
+    {
+      "name": "equipment_score",
+      "label": "Equipment",
+      "weight": 0.40,
+      "rubric": "5 = Website explicitly mentions heavy rotating equipment (pumps, compressors, turbines, motors, fans, gearboxes)\n4 = Industry strongly implies rotating equipment (oil & gas, power gen, water treatment)\n3 = Industry moderately implies equipment (food manufacturing, distillery, paper mill)\n2 = General manufacturing, some equipment possible\n1 = Primarily office/service business, unlikely to have critical rotating equipment"
+    },
+    {
+      "name": "pain_score",
+      "label": "Pain",
+      "weight": 0.35,
+      "rubric": "5 = Explicit mention of breakdowns, reliability issues, or actively seeking maintenance solutions\n4 = Job postings for maintenance staff, mentions of old equipment, production targets\n3 = General 'continuous improvement' or 'operational excellence' language\n2 = No specific pain signals but industry known for reliability challenges\n1 = No pain signals detected"
+    },
+    {
+      "name": "accessibility_score",
+      "label": "Accessibility",
+      "weight": 0.25,
+      "rubric": "5 = Named maintenance/engineering manager with email or phone found\n4 = Named relevant contact found (plant manager, ops director)\n3 = General company phone/email found, can identify department\n2 = Only general info@ or reception contact\n1 = No contact information found"
+    }
+  ],
+
+  "analysis": {
+    "target_keywords_label": "Equipment",
+    "target_signals_label": "Pain signals",
+    "what_to_look_for": "Equipment mentioned: specifically look for {keywords}\nPain signals: any mention of breakdowns, reliability issues, old equipment, maintenance job postings, production challenges",
+    "signal_types": [
+      "breakdown_mention",
+      "old_equipment",
+      "no_predictive_maintenance",
+      "recruiting_maintenance",
+      "production_issues",
+      "compliance_pressure",
+      "energy_waste",
+      "reliability_concern"
+    ]
+  },
+
+  "outreach": {
+    "email_subject_template": "Reducing unplanned downtime at {company_name}",
+    "services_summary": "vibration analysis, thermography, oil analysis, and laser alignment",
+    "sign_off_name": "[Your Name]",
+    "sign_off_company": "Ailsa Reliability Solutions",
+    "sign_off_phone": "[Phone]",
+    "sign_off_email": "[Email]",
+    "default_value_prop": "We specialise in condition monitoring and predictive maintenance services that help companies like yours reduce unplanned downtime and extend equipment life."
+  }
+}

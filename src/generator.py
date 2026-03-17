@@ -25,6 +25,7 @@ from pathlib import Path
 from .config import DELAY_BETWEEN_SITE_VISITS, MAX_LEADS_PER_RUN, REGION_CODES
 from .export import export_csv, export_call_sheet
 from .models import SearchRun, SkippedCompany
+from .profile import BusinessProfile
 from .search import discover_companies
 from .analyze import analyze_company
 from .score import score_lead
@@ -45,6 +46,8 @@ class LeadGenerator:
         equipment_keywords: list[str] | None = None,
         description: str = "",
         region: str = "Scotland",
+        profile: BusinessProfile | None = None,
+        profile_path: str | None = None,
     ):
         if not name:
             raise ValueError("Generator name is required")
@@ -56,6 +59,8 @@ class LeadGenerator:
         self.equipment_keywords = equipment_keywords or []
         self.description = description
         self.region = region
+        self.profile = profile
+        self.profile_path = profile_path
         self.created_at = datetime.now().isoformat()
 
     async def run(
@@ -85,8 +90,11 @@ class LeadGenerator:
         # Map region name to DuckDuckGo region code
         region_code = REGION_CODES.get(self.region, "uk-en")
 
+        profile_name = self.profile.business_name if self.profile else "default"
+
         logger.info(f"{'=' * 60}")
         logger.info(f"LEAD GENERATOR — {self.name}")
+        logger.info(f"Profile: {profile_name}")
         if self.description:
             logger.info(f"  {self.description}")
         logger.info(f"Region: {self.region} ({region_code})")
@@ -121,6 +129,7 @@ class LeadGenerator:
                 company,
                 sector=self.name,
                 equipment_keywords=self.equipment_keywords,
+                profile=self.profile,
             )
             if lead:
                 leads.append(lead)
@@ -155,7 +164,7 @@ class LeadGenerator:
         logger.info("\n--- STAGE 3: SCORING ---")
         for i, lead in enumerate(leads):
             logger.info(f"Scoring [{i + 1}/{len(leads)}]: {lead.company_name}")
-            lead = await score_lead(lead)
+            lead = await score_lead(lead, profile=self.profile)
 
         leads.sort(key=lambda l: l.score.overall_score, reverse=True)
         run.leads = leads
@@ -171,14 +180,7 @@ class LeadGenerator:
         return run
 
     def save(self, filepath: str) -> str:
-        """Save this generator config to a JSON file.
-
-        Args:
-            filepath: Path to save the config file.
-
-        Returns:
-            The path where the file was saved.
-        """
+        """Save this generator config to a JSON file."""
         path = Path(filepath)
         path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -188,6 +190,7 @@ class LeadGenerator:
             "equipment_keywords": self.equipment_keywords,
             "description": self.description,
             "region": self.region,
+            "profile_path": self.profile_path,
             "created_at": self.created_at,
         }
 
@@ -198,17 +201,20 @@ class LeadGenerator:
         return str(path)
 
     @classmethod
-    def load(cls, filepath: str) -> "LeadGenerator":
-        """Load a generator config from a JSON file.
-
-        Args:
-            filepath: Path to the config file.
-
-        Returns:
-            A LeadGenerator instance.
-        """
+    def load(cls, filepath: str, profile: BusinessProfile | None = None) -> "LeadGenerator":
+        """Load a generator config from a JSON file."""
         with open(filepath, "r", encoding="utf-8") as f:
             data = json.load(f)
+
+        profile_path = data.get("profile_path")
+
+        # Load the profile if a path was saved and none was provided
+        if profile is None and profile_path:
+            from .profile import load_profile
+            try:
+                profile = load_profile(profile_path)
+            except FileNotFoundError:
+                logger.warning(f"Saved profile not found: {profile_path}")
 
         gen = cls(
             name=data["name"],
@@ -216,6 +222,8 @@ class LeadGenerator:
             equipment_keywords=data.get("equipment_keywords", []),
             description=data.get("description", ""),
             region=data.get("region", "Scotland"),
+            profile=profile,
+            profile_path=profile_path,
         )
         gen.created_at = data.get("created_at", gen.created_at)
         return gen
@@ -228,6 +236,7 @@ class LeadGenerator:
             "equipment_keywords": self.equipment_keywords,
             "description": self.description,
             "region": self.region,
+            "profile_path": self.profile_path,
             "created_at": self.created_at,
         }
 
@@ -239,15 +248,8 @@ class LeadGenerator:
         )
 
 
-def create_generator_interactive() -> LeadGenerator:
-    """Interactively create a new LeadGenerator via terminal prompts.
-
-    Walks the user through defining a name, search queries,
-    and equipment keywords for their custom lead generator.
-
-    Returns:
-        A configured LeadGenerator instance.
-    """
+def create_generator_interactive(profile: BusinessProfile | None = None) -> LeadGenerator:
+    """Interactively create a new LeadGenerator via terminal prompts."""
     print("\n" + "=" * 60)
     print("  CREATE NEW LEAD GENERATOR")
     print("=" * 60)
@@ -279,7 +281,7 @@ def create_generator_interactive() -> LeadGenerator:
         queries.append(query)
 
     # Equipment keywords
-    print("\nEnter equipment keywords (comma-separated, or press Enter to skip):")
+    print("\nEnter target keywords (comma-separated, or press Enter to skip):")
     print("  Example: turbine, pump, compressor, motor, gearbox")
     keywords_input = input("  Keywords: ").strip()
     equipment_keywords = [
@@ -292,11 +294,12 @@ def create_generator_interactive() -> LeadGenerator:
         equipment_keywords=equipment_keywords,
         description=description,
         region=region,
+        profile=profile,
     )
 
     print(f"\nCreated: {gen}")
     print(f"  Queries: {len(queries)}")
-    print(f"  Equipment keywords: {len(equipment_keywords)}")
+    print(f"  Keywords: {len(equipment_keywords)}")
 
     # Offer to save
     save_path = input(
@@ -309,14 +312,7 @@ def create_generator_interactive() -> LeadGenerator:
 
 
 def list_saved_generators(directory: str = "output/generators") -> list[dict]:
-    """List all saved generator configs in a directory.
-
-    Args:
-        directory: Directory to scan for generator JSON files.
-
-    Returns:
-        List of generator config dicts with their file paths.
-    """
+    """List all saved generator configs in a directory."""
     gen_dir = Path(directory)
     if not gen_dir.exists():
         return []
