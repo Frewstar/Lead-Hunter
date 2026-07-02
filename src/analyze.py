@@ -490,9 +490,18 @@ async def analyze_company(
         # Strategy 1: browser-use Cloud
         if _has_browser_use_cloud():
             logger.info(f"  Trying: browser-use Cloud")
-            lead = await _analyze_with_browser_use(
-                name, url, sector, equipment_keywords, search_query, profile
-            )
+            try:
+                lead = await _analyze_with_browser_use(
+                    name, url, sector, equipment_keywords, search_query, profile
+                )
+            except Exception as e:
+                # Any Strategy 1 failure (billing/auth errors, network errors,
+                # unexpected browser-use exceptions, ...) must fall through to
+                # Crawl4AI rather than aborting the whole company analysis —
+                # only asyncio.TimeoutError is handled inside
+                # _analyze_with_browser_use itself.
+                logger.warning(f"  browser-use Cloud error for {name}: {type(e).__name__}: {e}")
+                lead = None
             if lead:
                 lead.lead_id = generate_lead_id(url)
                 sanitize_lead_data(lead)
