@@ -30,7 +30,11 @@ from .profile import BusinessProfile
 from .search import discover_companies, discover_companies_by_location
 from .analyze import analyze_company
 from .score import score_lead
+from .telegram_client import notify_progress
 from .utils import logger, rate_limit, save_results, deduplicate_leads_across_runs
+
+# How often (in leads) to send an interim Telegram progress ping.
+PROGRESS_PING_INTERVAL = 3
 
 
 class LeadGenerator:
@@ -116,6 +120,9 @@ class LeadGenerator:
         logger.info(f"Queries: {len(self.queries)} | Max leads: {max_leads}")
         logger.info(f"{'=' * 60}")
 
+        if not resuming:
+            notify_progress(f"Starting: {max_leads} leads, {profile_name}, {self.name}")
+
         # Stage 1: Discovery
         if resuming and cp.stage != "init":
             companies = cp.discovered_companies
@@ -180,6 +187,9 @@ class LeadGenerator:
                     run.skipped.append(skipped)
                     cp.save_skipped(skipped.model_dump())
 
+                if (i + 1) % PROGRESS_PING_INTERVAL == 0:
+                    notify_progress(f"Progress: {i + 1}/{len(companies)} analyzed")
+
         run.total_companies_analyzed = len(leads)
         logger.info(f"\nAnalyzed {len(leads)} of {len(companies)} companies successfully")
 
@@ -207,12 +217,20 @@ class LeadGenerator:
             start_score = 0
             logger.info("\n--- STAGE 3: SCORING ---")
 
+        hot_count = sum(1 for l in scored_leads if l.score.overall_score >= 4)
         for i in range(start_score, len(leads)):
             lead = leads[i]
             logger.info(f"Scoring [{i + 1}/{len(leads)}]: {lead.company_name}")
             lead = await score_lead(lead, profile=self.profile)
             scored_leads.append(lead)
             cp.save_scored_lead(lead.model_dump(), i)
+
+            if lead.score.overall_score >= 4:
+                hot_count += 1
+            if (i + 1) % PROGRESS_PING_INTERVAL == 0:
+                notify_progress(
+                    f"Progress: {i + 1}/{len(leads)} scored — {hot_count} scored 4+ so far"
+                )
 
         scored_leads.sort(key=lambda l: l.score.overall_score, reverse=True)
         run.leads = scored_leads
@@ -423,6 +441,9 @@ async def run_location_pipeline(
     logger.info(f"Max leads: {max_leads}")
     logger.info(f"{'=' * 60}")
 
+    if not resuming:
+        notify_progress(f"Starting: {max_leads} leads, {profile.business_name}, {location}")
+
     # Stage 1: Discovery — search each sector in this location
     if resuming and cp.stage != "init":
         all_companies = cp.discovered_companies
@@ -519,6 +540,9 @@ async def run_location_pipeline(
                 run.skipped.append(skipped)
                 cp.save_skipped(skipped.model_dump())
 
+            if (i + 1) % PROGRESS_PING_INTERVAL == 0:
+                notify_progress(f"Progress: {i + 1}/{len(all_companies)} analyzed")
+
     run.total_companies_analyzed = len(leads)
     logger.info(f"\nAnalyzed {len(leads)} of {len(all_companies)} companies")
 
@@ -539,12 +563,20 @@ async def run_location_pipeline(
         start_score = 0
         logger.info("\n--- STAGE 3: SCORING ---")
 
+    hot_count = sum(1 for l in scored_leads if l.score.overall_score >= 4)
     for i in range(start_score, len(leads)):
         lead = leads[i]
         logger.info(f"Scoring [{i + 1}/{len(leads)}]: {lead.company_name}")
         lead = await score_lead(lead, profile=profile)
         scored_leads.append(lead)
         cp.save_scored_lead(lead.model_dump(), i)
+
+        if lead.score.overall_score >= 4:
+            hot_count += 1
+        if (i + 1) % PROGRESS_PING_INTERVAL == 0:
+            notify_progress(
+                f"Progress: {i + 1}/{len(leads)} scored — {hot_count} scored 4+ so far"
+            )
 
     scored_leads.sort(key=lambda l: l.score.overall_score, reverse=True)
     run.leads = scored_leads
