@@ -152,3 +152,22 @@ jobs:
             output/*.txt
             output/.checkpoint_*.json
           retention-days: 90
+
+      # ---------------------------------------------------------------
+      # Telegram notification. Requires two repo secrets:
+      #   TELEGRAM_BOT_TOKEN - bot token from @BotFather
+      #   TELEGRAM_CHAT_ID   - chat/user/group ID to notify
+      # Add these under Settings -> Secrets and variables -> Actions.
+      # If they're not set, this step logs a note and exits cleanly.
+      # Runs with if: always() so you're notified on failure or a
+      # zero-lead run too, not just on a normal success.
+      # ---------------------------------------------------------------
+      - name: Notify Telegram
+        if: always()
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          PIPELINE_OUTCOME: ${{ job.status }}
+          RUN_CONTEXT: "${{ inputs.mode }} | ${{ inputs.profile }} | location=${{ inputs.location }} sector=${{ inputs.sector }}"
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: python3 scripts/notify_telegram.py
