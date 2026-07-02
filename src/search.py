@@ -3,15 +3,21 @@
 Uses the ddgs library which provides a clean API
 for search results. Free, no API key needed, no scraping issues.
 
-Three discovery strategies:
+Two discovery strategies:
 1. Direct website search — finds company .co.uk/.com sites directly
 2. LinkedIn company search — finds real company names via LinkedIn,
    then resolves to their actual websites
-3. Google Maps search — finds local businesses by type and location,
-   extracts website URLs from map listings
 
 Includes retry logic because DuckDuckGo can be flaky —
 the same query sometimes returns results and sometimes returns zero.
+
+Text searches are pinned to a specific backend list (see
+TEXT_SEARCH_BACKENDS) rather than ddgs's default "auto" mode, which fans
+each query out to 8+ engines including some that are reliably blocked from
+shared CI/cloud IPs (Google, Mojeek return 403; Brave returns 429) and two
+encyclopedia lookup APIs (Wikipedia, Grokipedia) that don't return general
+web results. Querying those on every attempt only adds latency and wasted
+requests without improving result quality.
 """
 
 import asyncio
@@ -68,22 +74,22 @@ _NON_COMPANY_TITLE_PATTERNS = [
 MAX_RETRIES = 3
 RETRY_DELAYS = [2, 5, 10]  # seconds between retries
 
+# Explicit backend allowlist for ddgs.text() — see module docstring.
+TEXT_SEARCH_BACKENDS = "duckduckgo,yahoo,yandex"
+
 
 async def discover_companies(
     queries: list[str],
     max_per_query: int = 10,
     region: str = "uk-en",
     use_linkedin: bool = True,
-    use_maps: bool = True,
 ) -> list[dict[str, str]]:
     """Search DuckDuckGo for companies matching the given queries.
 
-    Runs three strategies:
+    Runs two strategies:
     1. Direct website search using the provided queries
     2. LinkedIn company search — finds company pages on LinkedIn,
        extracts company names, then resolves to real websites
-    3. Google Maps search — finds local businesses with websites
-       from DuckDuckGo Maps results
 
     Retries each query up to 3 times if zero results are returned,
     since DuckDuckGo can intermittently return empty results.
@@ -110,11 +116,6 @@ async def discover_companies(
         )
         all_companies.extend(linkedin_companies)
 
-    # Strategy 3: Google Maps / local business discovery
-    if use_maps:
-        maps_companies = await _discover_via_maps(queries, region)
-        all_companies.extend(maps_companies)
-
     unique = deduplicate_urls(all_companies)
     logger.info(
         f"Discovery complete: {len(all_companies)} found, "
@@ -133,7 +134,7 @@ async def discover_companies_by_location(
     """Find companies near a specific location across all strategies.
 
     Builds location-targeted queries from sector keywords and runs
-    web search, Maps, and LinkedIn discovery focused on the given area.
+    web search and LinkedIn discovery focused on the given area.
 
     Args:
         location: City or town name, e.g. "Glasgow", "Montrose", "Aberdeen"
@@ -162,42 +163,6 @@ async def discover_companies_by_location(
             company["search_query"] = query
         all_companies.extend(companies)
 
-    # Maps search — this is the strongest strategy for location-based
-    logger.info(f"  Maps search for {sector_name} in {location}...")
-    for kw in sector_keywords[:4]:
-        maps_query = f"{kw} {location}"
-
-        await rate_limit(DELAY_BETWEEN_GOOGLE_SEARCHES, "Maps search")
-        logger.info(f"  Maps: '{maps_query}'")
-
-        try:
-            ddgs = DDGS()
-            map_results = ddgs.maps(maps_query, max_results=15)
-        except Exception as e:
-            logger.warning(f"    Maps search failed: {e}")
-            continue
-
-        for result in map_results:
-            name = result.get("title", "")
-            url = result.get("url", "") or result.get("website", "")
-            address = result.get("address", "")
-
-            if not name or not url:
-                continue
-
-            domain = urlparse(url).netloc.lower().removeprefix("www.")
-            if domain in SKIP_DOMAINS or any(
-                domain.endswith("." + skip) for skip in SKIP_DOMAINS
-            ):
-                continue
-
-            all_companies.append({
-                "name": name,
-                "url": url,
-                "search_query": f"maps:{maps_query}",
-            })
-            logger.info(f"    Maps: {name} ({address or url})")
-
     # LinkedIn search for location
     for kw in sector_keywords[:1]:
         linkedin_query = f"site:linkedin.com/company {kw} {location}"
@@ -207,7 +172,9 @@ async def discover_companies_by_location(
 
         try:
             ddgs = DDGS()
-            results = ddgs.text(linkedin_query, region=region, max_results=10)
+            results = ddgs.text(
+                linkedin_query, region=region, max_results=10, backend=TEXT_SEARCH_BACKENDS
+            )
         except Exception as e:
             logger.warning(f"    LinkedIn search failed: {e}")
             continue
@@ -226,7 +193,12 @@ async def discover_companies_by_location(
             await rate_limit(DELAY_BETWEEN_GOOGLE_SEARCHES, "resolving website")
             try:
                 ddgs = DDGS()
-                results = ddgs.text(f'"{name}" {location} site:.co.uk', region=region, max_results=5)
+                results = ddgs.text(
+                    f'"{name}" {location} site:.co.uk',
+                    region=region,
+                    max_results=5,
+                    backend=TEXT_SEARCH_BACKENDS,
+                )
             except Exception:
                 continue
 
@@ -267,7 +239,9 @@ async def _discover_via_linkedin(
 
         try:
             ddgs = DDGS()
-            results = ddgs.text(linkedin_query, region=region, max_results=10)
+            results = ddgs.text(
+                linkedin_query, region=region, max_results=10, backend=TEXT_SEARCH_BACKENDS
+            )
         except Exception as e:
             logger.warning(f"  LinkedIn search failed: {e}")
             continue
@@ -301,7 +275,9 @@ async def _discover_via_linkedin(
         website_query = f'"{name}" official site'
         try:
             ddgs = DDGS()
-            results = ddgs.text(website_query, region=region, max_results=5)
+            results = ddgs.text(
+                website_query, region=region, max_results=5, backend=TEXT_SEARCH_BACKENDS
+            )
         except Exception:
             continue
 
@@ -314,63 +290,6 @@ async def _discover_via_linkedin(
 
     logger.info(f"  Resolved {len(resolved)} company websites from LinkedIn")
     return resolved
-
-
-async def _discover_via_maps(
-    queries: list[str],
-    region: str,
-) -> list[dict[str, str]]:
-    """Find local businesses via DuckDuckGo Maps search.
-
-    Uses the ddgs maps() method to find businesses by type and location.
-    Extracts company name and website URL from map listings.
-    """
-    logger.info("\n--- Google Maps / local business discovery ---")
-    results_found: list[dict[str, str]] = []
-
-    # Build map-friendly queries from first 2 search queries
-    for query in queries[:2]:
-        # Strip site: operators and other search modifiers for maps
-        clean_query = re.sub(r"site:\S+", "", query).strip()
-        clean_query = re.sub(r'"([^"]+)"', r"\1", clean_query)  # Remove quotes
-
-        if not clean_query:
-            continue
-
-        await rate_limit(DELAY_BETWEEN_GOOGLE_SEARCHES, "Maps search")
-        logger.info(f"Maps search: '{clean_query}'")
-
-        try:
-            ddgs = DDGS()
-            map_results = ddgs.maps(clean_query, max_results=10)
-        except Exception as e:
-            logger.warning(f"  Maps search failed: {e}")
-            continue
-
-        for result in map_results:
-            name = result.get("title", "")
-            url = result.get("url", "") or result.get("website", "")
-            address = result.get("address", "")
-
-            if not name or not url:
-                continue
-
-            # Skip if URL is a social media or directory page
-            domain = urlparse(url).netloc.lower().removeprefix("www.")
-            if domain in SKIP_DOMAINS or any(
-                domain.endswith("." + skip) for skip in SKIP_DOMAINS
-            ):
-                continue
-
-            results_found.append({
-                "name": name,
-                "url": url,
-                "search_query": f"maps:{clean_query}",
-            })
-            logger.info(f"  Maps found: {name} ({address or url})")
-
-    logger.info(f"  Found {len(results_found)} businesses from Maps")
-    return results_found
 
 
 def _extract_linkedin_company_name(title: str) -> str:
@@ -400,6 +319,7 @@ async def _search_with_retries(
                 query,
                 region=region,
                 max_results=max_results + 5,
+                backend=TEXT_SEARCH_BACKENDS,
             )
 
             logger.info(f"  Raw results: {len(results)} (attempt {attempt + 1})")
